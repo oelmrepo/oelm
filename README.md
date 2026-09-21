@@ -97,12 +97,14 @@ decision threshold. A certainty of `0` lies on the decision boundary and a
 certainty of `1` lies at probability `0` or `1`. Predictions below the current
 certainty cutoff of `0.4` are counted as uncertain.
 
-Bar opacity is based on the uncertain share in that five-minute bucket: a larger
-uncertain share produces a dimmer bar, with a minimum opacity of `0.4`. The
-heatmap legend shows this brightness relationship for both binary levels. Hovering
-over a bar reports the uncertain count, actual prediction count, uncertain share,
-and average decision certainty. Partial intervals therefore use their real number
-of valid predictions rather than assuming every bucket contains 30.
+Bar colour is based on the uncertain share in that five-minute bucket. Every bar
+remains fully opaque: Low moves along a dark-to-bright blue gradient and High
+moves along a dark-to-bright orange gradient. A larger uncertain share selects a
+darker shade of the same level colour. The heatmap legend shows this relationship.
+Hovering over a bar reports the uncertain count, actual prediction count,
+uncertain share, and average decision certainty. Partial intervals therefore use
+their real number of valid predictions rather than assuming every bucket contains
+30.
 
 ## API contract
 

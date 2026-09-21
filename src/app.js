@@ -5,8 +5,8 @@ import { FEATURE_ORDER } from './data/featureOrder.js';
 import {
   UNCERTAIN_CERTAINTY_CUTOFF,
   addDecisionUncertainty,
-  uncertaintyBarOpacity,
-} from './uncertainty.mjs?v=uncertainty-1';
+  uncertaintyBarColor,
+} from './uncertainty.mjs?v=uncertainty-2';
 
 async function loadPublicRuntimeConfig() {
   const config = window.OELM_CONFIG || {};
@@ -178,6 +178,7 @@ const LABEL_COLORS = { Boredom:'#6B7280', Engagement:'#10B981', Confusion:'#F59E
 const LABEL_EMOJIS = { Boredom:'', Engagement:'', Confusion:'', Frustration:'' };
 const LEVEL_LABELS = ['Low','High'];
 const LEVEL_COLORS = ['#38BDF8', '#F97316'];
+const LEVEL_UNCERTAIN_COLORS = ['#0C4A6E', '#7C2D12'];
 const LEVEL_COUNT = LEVEL_LABELS.length;
 
 const PLOTLY_STATIC_CONFIG = {
@@ -1579,14 +1580,13 @@ function LabelSplitCharts({ history, sessionId, cohortId, overrides, setOverride
       ]),
       name: lvl, type: 'bar',
       marker: {
-        color: LEVEL_COLORS[li],
+        color: labels.map((lbl, bi) => uncertaintyBarColor(
+          LEVEL_UNCERTAIN_COLORS[li],
+          LEVEL_COLORS[li],
+          visibleMask?.[bi] ? uncertainRates[bi] : null,
+        )),
         line: { color: 'rgba(0,0,0,0)', width: 0 },
-        opacity: labels.map((lbl, bi) => {
-          if (!visibleMask?.[bi]) return 0;
-          const uncertainRate = uncertainRates[bi];
-          if (uncertainRate === null) return 1;
-          return uncertaintyBarOpacity(uncertainRate);
-        }),
+        opacity: 1,
       },
       text: labels.map((_, bi) => {
         const pct = percentagesPerLevel[li][bi];
@@ -1662,7 +1662,7 @@ function LabelSplitCharts({ history, sessionId, cohortId, overrides, setOverride
 
   const e = React.createElement;
   return e('div', null,
-    e('div', { className:'uncertainty-heatmap', role:'img', 'aria-label':'Bar brightness scale from very uncertain to certain' },
+    e('div', { className:'uncertainty-heatmap', role:'img', 'aria-label':'Bar colour scale from very uncertain to certain' },
       e('div', { className:'uncertainty-heatmap-title' }, 'Model uncertainty heatmap'),
       e('div', { className:'uncertainty-heatmap-scale' },
         e('div', { className:'uncertainty-axis-labels' },
@@ -1678,7 +1678,7 @@ function LabelSplitCharts({ history, sessionId, cohortId, overrides, setOverride
           e('div', { className:'uncertainty-gradient uncertainty-gradient-high' }),
         ),
       ),
-      e('div', { className:'uncertainty-heatmap-note' }, 'Dimmer bars contain a larger share of uncertain 10-second predictions.'),
+      e('div', { className:'uncertainty-heatmap-note' }, 'Darker shades contain a larger share of uncertain 10-second predictions.'),
     ),
     e('div', {
       style:{display:'grid', gridTemplateColumns:'repeat(2,minmax(0,1fr))', gap:'0.75rem', marginBottom:'0.75rem'}

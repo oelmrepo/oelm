@@ -1,5 +1,4 @@
 export const UNCERTAIN_CERTAINTY_CUTOFF = 0.4;
-export const UNCERTAINTY_MIN_BAR_OPACITY = 0.4;
 
 export function decisionCertainty(highProbability, threshold) {
   if (!Number.isFinite(highProbability) || highProbability < 0 || highProbability > 1) {
@@ -33,9 +32,21 @@ export function addDecisionUncertainty(prediction, labels) {
   return enriched;
 }
 
-export function uncertaintyBarOpacity(uncertainRate) {
-  if (uncertainRate === null || uncertainRate === undefined) return 1;
+function parseHexColor(hexColor) {
+  if (!/^#[0-9a-f]{6}$/i.test(hexColor)) {
+    throw new TypeError('Bar colours must use six-digit hex notation.');
+  }
+  return [1, 3, 5].map(offset => Number.parseInt(hexColor.slice(offset, offset + 2), 16));
+}
+
+export function uncertaintyBarColor(uncertainColor, certainColor, uncertainRate) {
+  if (uncertainRate === null || uncertainRate === undefined) return certainColor;
   const boundedRate = Math.max(0, Math.min(1, uncertainRate));
-  return UNCERTAINTY_MIN_BAR_OPACITY
-    + (1 - boundedRate) * (1 - UNCERTAINTY_MIN_BAR_OPACITY);
+  const dark = parseHexColor(uncertainColor);
+  const bright = parseHexColor(certainColor);
+  const certaintyShare = 1 - boundedRate;
+  const channels = dark.map((channel, index) => (
+    Math.round(channel + (bright[index] - channel) * certaintyShare)
+  ));
+  return `#${channels.map(channel => channel.toString(16).padStart(2, '0')).join('').toUpperCase()}`;
 }

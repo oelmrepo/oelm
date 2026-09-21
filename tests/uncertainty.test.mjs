@@ -5,7 +5,7 @@ import {
   UNCERTAIN_CERTAINTY_CUTOFF,
   addDecisionUncertainty,
   decisionCertainty,
-  uncertaintyBarOpacity,
+  uncertaintyBarColor,
 } from '../src/uncertainty.mjs';
 
 test('decision certainty is zero at the learned boundary and one at either extreme', () => {
@@ -30,9 +30,14 @@ test('prediction enrichment marks near-boundary output as uncertain', () => {
   assert.ok(Math.abs(result.certainty + result.uncertainty - 1) < 1e-12);
 });
 
-test('bar opacity becomes dimmer as the uncertain share increases', () => {
-  assert.equal(uncertaintyBarOpacity(0), 1);
-  assert.equal(uncertaintyBarOpacity(1), 0.4);
-  assert.ok(uncertaintyBarOpacity(5 / 30) < 1);
-  assert.ok(uncertaintyBarOpacity(5 / 30) > uncertaintyBarOpacity(20 / 30));
+test('bar colour moves along an opaque same-hue gradient', () => {
+  const darkBlue = '#0C4A6E';
+  const brightBlue = '#38BDF8';
+  assert.equal(uncertaintyBarColor(darkBlue, brightBlue, 0), brightBlue);
+  assert.equal(uncertaintyBarColor(darkBlue, brightBlue, 1), darkBlue);
+  assert.equal(uncertaintyBarColor(darkBlue, brightBlue, 0.5), '#2284B3');
+  assert.notEqual(
+    uncertaintyBarColor(darkBlue, brightBlue, 5 / 30),
+    uncertaintyBarColor(darkBlue, brightBlue, 20 / 30),
+  );
 });
