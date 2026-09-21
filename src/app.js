@@ -2,6 +2,11 @@ import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { createRoot } from 'react-dom/client';
 import { FaceLandmarker, FilesetResolver, DrawingUtils } from '@mediapipe/tasks-vision';
 import { FEATURE_ORDER } from './data/featureOrder.js';
+import {
+  UNCERTAIN_CERTAINTY_CUTOFF,
+  addDecisionUncertainty,
+  uncertaintyBarOpacity,
+} from './uncertainty.mjs?v=uncertainty-1';
 
 async function loadPublicRuntimeConfig() {
   const config = window.OELM_CONFIG || {};
@@ -490,8 +495,10 @@ function isBinaryPrediction(prediction) {
     if (!probabilities || Object.keys(probabilities).sort().join(',') !== '0,1') return false;
     const low = Number(probabilities[0]);
     const high = Number(probabilities[1]);
+    const threshold = Number(result.threshold);
     return Number.isFinite(low) && Number.isFinite(high) && low >= 0 && low <= 1 && high >= 0 && high <= 1
-      && Math.abs(low + high - 1) <= 0.0001;
+      && Math.abs(low + high - 1) <= 0.0001
+      && Number.isFinite(threshold) && threshold > 0 && threshold < 1;
   });
 }
 
@@ -520,7 +527,7 @@ async function classifyWindow(aggregatedFeatures) {
       console.warn('[API] Rejected non-binary prediction from', url);
       return null;
     }
-    return payload;
+    return addDecisionUncertainty(payload, LABEL_COLS);
   } catch (err) {
     console.error('[API] classify error:', err);
     return null;
@@ -1175,6 +1182,8 @@ function bucketLevelPercentages(history, label, bucketMinutes = 5, editableSegme
       ts: new Date(r.predicted_at).getTime(),
       segmentStartTs: Number.isFinite(r.segment_start_ts) ? r.segment_start_ts : null,
       level: r[label],
+      certainty: Number(r.certainty?.[label]),
+      uncertain: r.uncertain?.[label],
       segmentId: Number.isFinite(r.segment_id) ? r.segment_id : 1,
     }))
     .filter(r => r.level !== undefined && r.level !== null && !isNaN(r.ts));
@@ -1186,6 +1195,10 @@ function bucketLevelPercentages(history, label, bucketMinutes = 5, editableSegme
       editableMask: [],
       bucketDurationMs: [],
       visibleMask: [],
+      uncertainCounts: [],
+      predictionCounts: [],
+      uncertainRates: [],
+      averageCertainties: [],
     };
   }
 
@@ -1206,6 +1219,7 @@ function bucketLevelPercentages(history, label, bucketMinutes = 5, editableSegme
   const bucketDurationMs = [];
   const visibleMask = [];
   const counts = [];
+  const uncertaintyStats = [];
 
   uniqueSegmentIds.forEach((segmentId, segIdx) => {
     const segmentRows = rawRows.filter(r => r.segmentId === segmentId).sort((a, b) => a.ts - b.ts);
@@ -1228,6 +1242,10 @@ function bucketLevelPercentages(history, label, bucketMinutes = 5, editableSegme
       { length: localBucketCount },
       () => Array(LEVEL_COUNT).fill(0),
     );
+    const localUncertaintyStats = Array.from(
+      { length: localBucketCount },
+      () => ({ uncertain: 0, predictions: 0, certaintyTotal: 0 }),
+    );
     for (const r of segmentRows) {
       if (r.level < 0 || r.level >= LEVEL_COUNT) continue;
       let idx = localBucketCount - 1;
@@ -1239,6 +1257,11 @@ function bucketLevelPercentages(history, label, bucketMinutes = 5, editableSegme
       }
       if (r.ts === dedupedBoundaries[localBucketCount]) idx = localBucketCount - 1;
       localCounts[idx][r.level] += 1;
+      if (Number.isFinite(r.certainty) && typeof r.uncertain === 'boolean') {
+        localUncertaintyStats[idx].predictions += 1;
+        localUncertaintyStats[idx].certaintyTotal += r.certainty;
+        if (r.uncertain) localUncertaintyStats[idx].uncertain += 1;
+      }
     }
 
     for (let i = 0; i < localBucketCount; i++) {
@@ -1251,6 +1274,7 @@ function bucketLevelPercentages(history, label, bucketMinutes = 5, editableSegme
       bucketDurationMs.push(durationMs);
       visibleMask.push(durationMs >= LABEL_SPLIT_MIN_BUCKET_MS);
       counts.push(localCounts[i]);
+      uncertaintyStats.push(localUncertaintyStats[i]);
     }
   });
 
@@ -1259,7 +1283,26 @@ function bucketLevelPercentages(history, label, bucketMinutes = 5, editableSegme
     const total = c.reduce((s, x) => s + x, 0) || 0;
     for (let i = 0; i < LEVEL_COUNT; i++) percentagesPerLevel[i].push(total ? +(c[i] / total * 100).toFixed(0) : 0);
   }
-  return { labels, percentagesPerLevel, bucketKeys, editableMask, bucketDurationMs, visibleMask };
+  const uncertainCounts = uncertaintyStats.map(stat => stat.uncertain);
+  const predictionCounts = uncertaintyStats.map(stat => stat.predictions);
+  const uncertainRates = uncertaintyStats.map(stat => (
+    stat.predictions ? stat.uncertain / stat.predictions : null
+  ));
+  const averageCertainties = uncertaintyStats.map(stat => (
+    stat.predictions ? stat.certaintyTotal / stat.predictions : null
+  ));
+  return {
+    labels,
+    percentagesPerLevel,
+    bucketKeys,
+    editableMask,
+    bucketDurationMs,
+    visibleMask,
+    uncertainCounts,
+    predictionCounts,
+    uncertainRates,
+    averageCertainties,
+  };
 }
 
 // ===============================================================
@@ -1479,7 +1522,17 @@ function LabelSplitCharts({ history, sessionId, cohortId, overrides, setOverride
   function renderChart(label, idx, chartData) {
     const div = chartRefs.current[idx];
     if (!div) return;
-    const { labels, percentagesPerLevel, editableMask, bucketDurationMs, visibleMask } = chartData;
+    const {
+      labels,
+      percentagesPerLevel,
+      editableMask,
+      bucketDurationMs,
+      visibleMask,
+      uncertainCounts,
+      predictionCounts,
+      uncertainRates,
+      averageCertainties,
+    } = chartData;
     if (!labels.length) { Plotly.purge?.(div); return; }
 
     const durationUnit = 5 * 60 * 1000;
@@ -1517,14 +1570,22 @@ function LabelSplitCharts({ history, sessionId, cohortId, overrides, setOverride
       x: xPositions,
       y: labels.map((lbl, bi) => (visibleMask?.[bi] ? percentagesPerLevel[li][bi] : null)),
       width: normalizedWidths.map(w => w * 0.92),
-      customdata: labels,
+      customdata: labels.map((bucketLabel, bi) => [
+        bucketLabel,
+        uncertainCounts[bi],
+        predictionCounts[bi],
+        uncertainRates[bi] === null ? null : uncertainRates[bi] * 100,
+        averageCertainties[bi] === null ? null : averageCertainties[bi] * 100,
+      ]),
       name: lvl, type: 'bar',
       marker: {
         color: LEVEL_COLORS[li],
         line: { color: 'rgba(0,0,0,0)', width: 0 },
         opacity: labels.map((lbl, bi) => {
           if (!visibleMask?.[bi]) return 0;
-          return 1;
+          const uncertainRate = uncertainRates[bi];
+          if (uncertainRate === null) return 1;
+          return uncertaintyBarOpacity(uncertainRate);
         }),
       },
       text: labels.map((_, bi) => {
@@ -1535,8 +1596,14 @@ function LabelSplitCharts({ history, sessionId, cohortId, overrides, setOverride
       insidetextanchor: 'middle',
       textangle: 0,
       constraintext: 'inside',
-      textfont: { color: '#0b1220', size: 11 },
-      hovertemplate: `<b>${label} - ${lvl}</b><br>%{customdata}: %{y}%<extra></extra>`,
+      textfont: { color: '#f8fafc', size: 11 },
+      hovertemplate:
+        `<b>${label} - ${lvl}</b><br>`
+        + `%{customdata[0]}: %{y}%<br>`
+        + `<b>%{customdata[1]} of %{customdata[2]} predictions were uncertain</b><br>`
+        + `Uncertain share: %{customdata[3]:.1f}%<br>`
+        + `Average decision certainty: %{customdata[4]:.1f}%`
+        + `<extra></extra>`,
     }));
 
     Plotly.react(div, traces, {
@@ -1595,6 +1662,24 @@ function LabelSplitCharts({ history, sessionId, cohortId, overrides, setOverride
 
   const e = React.createElement;
   return e('div', null,
+    e('div', { className:'uncertainty-heatmap', role:'img', 'aria-label':'Bar brightness scale from very uncertain to certain' },
+      e('div', { className:'uncertainty-heatmap-title' }, 'Model uncertainty heatmap'),
+      e('div', { className:'uncertainty-heatmap-scale' },
+        e('div', { className:'uncertainty-axis-labels' },
+          e('span', null, 'Very uncertain'),
+          e('span', null, 'Certain'),
+        ),
+        e('div', { className:'uncertainty-heatmap-row' },
+          e('span', null, 'Low'),
+          e('div', { className:'uncertainty-gradient uncertainty-gradient-low' }),
+        ),
+        e('div', { className:'uncertainty-heatmap-row' },
+          e('span', null, 'High'),
+          e('div', { className:'uncertainty-gradient uncertainty-gradient-high' }),
+        ),
+      ),
+      e('div', { className:'uncertainty-heatmap-note' }, 'Dimmer bars contain a larger share of uncertain 10-second predictions.'),
+    ),
     e('div', {
       style:{display:'grid', gridTemplateColumns:'repeat(2,minmax(0,1fr))', gap:'0.75rem', marginBottom:'0.75rem'}
     },
@@ -2180,11 +2265,21 @@ function App() {
           activeElapsedBeforePauseRef.current +
           Math.max(0, now - (activeRunStartedAtRef.current ?? now))
         );
-        const row = { predicted_at: ts, active_elapsed_ms: activeElapsedMs };
+        const row = {
+          predicted_at: ts,
+          active_elapsed_ms: activeElapsedMs,
+          certainty: {},
+          uncertain: {},
+        };
         row.segment_id = activeSegmentRef.current;
         row.pause_and_reflect_number = activeSegmentRef.current;
         row.segment_start_ts = segmentStartedAtWallClockRef.current;
-        for (const lbl of LABEL_COLS) if (prediction[lbl] !== undefined) row[lbl] = prediction[lbl].label;
+        for (const lbl of LABEL_COLS) {
+          if (prediction[lbl] === undefined) continue;
+          row[lbl] = prediction[lbl].label;
+          row.certainty[lbl] = prediction[lbl].certainty;
+          row.uncertain[lbl] = prediction[lbl].uncertain;
+        }
         setHistory(h => [...h.slice(-179), row]);
         insertPrediction(
           sessionRef.current,
@@ -2439,12 +2534,20 @@ function App() {
   const injectDummy = useCallback(() => {
     const dummy = {};
     for (const lbl of LABEL_COLS) {
-      const label = Math.floor(Math.random() * LEVEL_COUNT);
       const high = Math.random();
+      const threshold = 0.5;
+      const label = Number(high >= threshold);
+      const certainty = label === 0
+        ? (threshold - high) / threshold
+        : (high - threshold) / (1 - threshold);
       dummy[lbl] = {
         label,
         level: LEVEL_LABELS[label],
         probabilities: { 0:+(1 - high).toFixed(4), 1:+high.toFixed(4) },
+        threshold,
+        certainty:+certainty.toFixed(5),
+        uncertainty:+(1 - certainty).toFixed(5),
+        uncertain: certainty < UNCERTAIN_CERTAINTY_CUTOFF,
       };
     }
     setHistory(h => {
@@ -2457,8 +2560,14 @@ function App() {
         segment_id: activeSegmentRef.current,
         pause_and_reflect_number: activeSegmentRef.current,
         segment_start_ts: segmentStartedAtWallClockRef.current,
+        certainty: {},
+        uncertain: {},
       };
-      for (const lbl of LABEL_COLS) row[lbl] = dummy[lbl].label;
+      for (const lbl of LABEL_COLS) {
+        row[lbl] = dummy[lbl].label;
+        row.certainty[lbl] = dummy[lbl].certainty;
+        row.uncertain[lbl] = dummy[lbl].uncertain;
+      }
       return [...h, row];
     });
     setCurrentPreds(dummy);

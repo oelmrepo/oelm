@@ -514,6 +514,55 @@
     padding: 0 0.75rem 0.3rem;
     letter-spacing: 0.03em;
   }
+  .uncertainty-heatmap {
+    display:flex;
+    align-items:center;
+    gap:0.75rem;
+    margin:0 0 0.75rem;
+    padding:0.65rem 0.85rem;
+    border:1px solid var(--border);
+    border-radius:10px;
+    background:rgba(17,20,32,.72);
+    color:var(--subtext);
+    font-size:0.68rem;
+  }
+  .uncertainty-heatmap-title {
+    color:var(--text);
+    font-family:var(--mono);
+    font-weight:700;
+    white-space:nowrap;
+  }
+  .uncertainty-heatmap-scale {
+    width:min(320px,100%);
+  }
+  .uncertainty-axis-labels {
+    display:flex;
+    justify-content:space-between;
+    margin-left:34px;
+    margin-bottom:0.2rem;
+  }
+  .uncertainty-heatmap-row {
+    display:grid;
+    grid-template-columns:28px minmax(150px,280px);
+    align-items:center;
+    gap:0.35rem;
+    margin-top:0.18rem;
+  }
+  .uncertainty-gradient {
+    height:7px;
+    border-radius:999px;
+    border:1px solid rgba(255,255,255,.14);
+  }
+  .uncertainty-gradient-low {
+    background:linear-gradient(90deg,rgba(56,189,248,.4),rgb(56,189,248));
+  }
+  .uncertainty-gradient-high {
+    background:linear-gradient(90deg,rgba(249,115,22,.4),rgb(249,115,22));
+  }
+  .uncertainty-heatmap-note {
+    margin-left:auto;
+    text-align:right;
+  }
 
   ::-webkit-scrollbar { width:4px; }
   ::-webkit-scrollbar-track { background:transparent; }
@@ -521,4 +570,6 @@
 
   @media (max-width: 960px) {
     .gateway-grid { grid-template-columns:1fr; }
+    .uncertainty-heatmap { align-items:flex-start; flex-direction:column; }
+    .uncertainty-heatmap-note { margin-left:0; text-align:left; }
   }
