@@ -1585,7 +1585,7 @@ function LabelSplitCharts({ history, sessionId, cohortId, overrides, setOverride
           LEVEL_COLORS[li],
           visibleMask?.[bi] ? uncertainRates[bi] : null,
         )),
-        line: { color: 'rgba(0,0,0,0)', width: 0 },
+        line: { color: 'rgba(226,232,240,0.28)', width: 0.7 },
         opacity: 1,
       },
       text: labels.map((_, bi) => {
@@ -1666,8 +1666,8 @@ function LabelSplitCharts({ history, sessionId, cohortId, overrides, setOverride
       e('div', { className:'uncertainty-heatmap-title' }, 'Model uncertainty heatmap'),
       e('div', { className:'uncertainty-heatmap-scale' },
         e('div', { className:'uncertainty-axis-labels' },
-          e('span', null, 'Very uncertain'),
-          e('span', null, 'Certain'),
+          e('span', null, '100% uncertain'),
+          e('span', null, '0% uncertain'),
         ),
         e('div', { className:'uncertainty-heatmap-row' },
           e('span', null, 'Low'),
@@ -1678,7 +1678,7 @@ function LabelSplitCharts({ history, sessionId, cohortId, overrides, setOverride
           e('div', { className:'uncertainty-gradient uncertainty-gradient-high' }),
         ),
       ),
-      e('div', { className:'uncertainty-heatmap-note' }, 'Darker shades contain a larger share of uncertain 10-second predictions.'),
+      e('div', { className:'uncertainty-heatmap-note' }, 'Five shade bands: darker means more uncertain 10-second predictions.'),
     ),
     e('div', {
       style:{display:'grid', gridTemplateColumns:'repeat(2,minmax(0,1fr))', gap:'0.75rem', marginBottom:'0.75rem'}

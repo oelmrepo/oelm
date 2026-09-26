@@ -98,9 +98,12 @@ certainty of `1` lies at probability `0` or `1`. Predictions below the current
 certainty cutoff of `0.4` are counted as uncertain.
 
 Bar colour is based on the uncertain share in that five-minute bucket. Every bar
-remains fully opaque: Low moves along a dark-to-bright blue gradient and High
-moves along a dark-to-bright orange gradient. A larger uncertain share selects a
-darker shade of the same level colour. The heatmap legend shows this relationship.
+remains fully opaque: Low uses five dark-to-bright blue shades and High uses five
+dark-to-bright orange shades. Five discrete bands make neighboring five-minute
+results easier to distinguish than a continuous gradient. A larger uncertain
+share selects a darker shade of the same level colour, and a light outline keeps
+the darkest bars visible against the chart background. The heatmap legend shows
+this relationship with explicit 100%-to-0% uncertainty endpoints.
 Hovering over a bar reports the uncertain count, actual prediction count,
 uncertain share, and average decision certainty. Partial intervals therefore use
 their real number of valid predictions rather than assuming every bucket contains

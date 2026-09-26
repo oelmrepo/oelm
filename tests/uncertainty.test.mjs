@@ -3,6 +3,7 @@ import test from 'node:test';
 
 import {
   UNCERTAIN_CERTAINTY_CUTOFF,
+  UNCERTAINTY_COLOR_STEPS,
   addDecisionUncertainty,
   decisionCertainty,
   uncertaintyBarColor,
@@ -30,14 +31,20 @@ test('prediction enrichment marks near-boundary output as uncertain', () => {
   assert.ok(Math.abs(result.certainty + result.uncertainty - 1) < 1e-12);
 });
 
-test('bar colour moves along an opaque same-hue gradient', () => {
+test('bar colour uses five distinct opaque shades from the same colour family', () => {
   const darkBlue = '#0C4A6E';
   const brightBlue = '#38BDF8';
   assert.equal(uncertaintyBarColor(darkBlue, brightBlue, 0), brightBlue);
   assert.equal(uncertaintyBarColor(darkBlue, brightBlue, 1), darkBlue);
-  assert.equal(uncertaintyBarColor(darkBlue, brightBlue, 0.5), '#2284B3');
-  assert.notEqual(
-    uncertaintyBarColor(darkBlue, brightBlue, 5 / 30),
-    uncertaintyBarColor(darkBlue, brightBlue, 20 / 30),
-  );
+  const shades = Array.from({ length: UNCERTAINTY_COLOR_STEPS }, (_, index) => (
+    uncertaintyBarColor(
+      darkBlue,
+      brightBlue,
+      index / UNCERTAINTY_COLOR_STEPS,
+    )
+  ));
+  assert.equal(new Set(shades).size, UNCERTAINTY_COLOR_STEPS);
+  assert.deepEqual(shades, ['#38BDF8', '#2DA0D6', '#2284B3', '#176791', '#0C4A6E']);
+  assert.equal(uncertaintyBarColor(darkBlue, brightBlue, 5 / 30), '#38BDF8');
+  assert.equal(uncertaintyBarColor(darkBlue, brightBlue, 20 / 30), '#176791');
 });

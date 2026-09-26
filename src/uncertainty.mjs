@@ -1,4 +1,5 @@
 export const UNCERTAIN_CERTAINTY_CUTOFF = 0.4;
+export const UNCERTAINTY_COLOR_STEPS = 5;
 
 export function decisionCertainty(highProbability, threshold) {
   if (!Number.isFinite(highProbability) || highProbability < 0 || highProbability > 1) {
@@ -42,9 +43,14 @@ function parseHexColor(hexColor) {
 export function uncertaintyBarColor(uncertainColor, certainColor, uncertainRate) {
   if (uncertainRate === null || uncertainRate === undefined) return certainColor;
   const boundedRate = Math.max(0, Math.min(1, uncertainRate));
+  const band = Math.min(
+    UNCERTAINTY_COLOR_STEPS - 1,
+    Math.floor(boundedRate * UNCERTAINTY_COLOR_STEPS),
+  );
+  const visualRate = band / (UNCERTAINTY_COLOR_STEPS - 1);
   const dark = parseHexColor(uncertainColor);
   const bright = parseHexColor(certainColor);
-  const certaintyShare = 1 - boundedRate;
+  const certaintyShare = 1 - visualRate;
   const channels = dark.map((channel, index) => (
     Math.round(channel + (bright[index] - channel) * certaintyShare)
   ));
