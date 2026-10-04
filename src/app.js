@@ -1599,10 +1599,8 @@ function LabelSplitCharts({ history, sessionId, cohortId, overrides, setOverride
       textfont: { color: '#f8fafc', size: 11 },
       hovertemplate:
         `<b>${label} - ${lvl}</b><br>`
-        + `%{customdata[0]}: %{y}%<br>`
-        + `<b>%{customdata[1]} of %{customdata[2]} predictions were uncertain</b><br>`
-        + `Uncertain share: %{customdata[3]:.1f}%<br>`
-        + `Average decision certainty: %{customdata[4]:.1f}%`
+        + `%{customdata[0]}: %{y:.0f}%<br>`
+        + `<b>%{customdata[1]} of %{customdata[2]} predictions were uncertain</b>`
         + `<extra></extra>`,
     }));
 
