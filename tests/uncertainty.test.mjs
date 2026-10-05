@@ -9,6 +9,10 @@ import {
   uncertaintyBarColor,
 } from '../src/uncertainty.mjs';
 
+test('uncertainty cutoff flags only the closest 20% of normalized boundary distance', () => {
+  assert.equal(UNCERTAIN_CERTAINTY_CUTOFF, 0.2);
+});
+
 test('decision certainty is zero at the learned boundary and one at either extreme', () => {
   const threshold = 0.47;
   assert.equal(decisionCertainty(threshold, threshold), 0);

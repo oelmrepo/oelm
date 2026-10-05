@@ -6,7 +6,7 @@ import {
   UNCERTAIN_CERTAINTY_CUTOFF,
   addDecisionUncertainty,
   uncertaintyBarColor,
-} from './uncertainty.mjs?v=uncertainty-2';
+} from './uncertainty.mjs?v=uncertainty-3';
 
 async function loadPublicRuntimeConfig() {
   const config = window.OELM_CONFIG || {};

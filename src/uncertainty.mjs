@@ -1,4 +1,4 @@
-export const UNCERTAIN_CERTAINTY_CUTOFF = 0.4;
+export const UNCERTAIN_CERTAINTY_CUTOFF = 0.2;
 export const UNCERTAINTY_COLOR_STEPS = 5;
 
 export function decisionCertainty(highProbability, threshold) {

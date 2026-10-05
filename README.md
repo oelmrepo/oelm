@@ -95,7 +95,7 @@ the same 10-second binary predictions. For each label, the browser normalizes th
 distance between the XGBoost High probability and that label's validation-selected
 decision threshold. A certainty of `0` lies on the decision boundary and a
 certainty of `1` lies at probability `0` or `1`. Predictions below the current
-certainty cutoff of `0.4` are counted as uncertain.
+certainty cutoff of `0.2` are counted as uncertain.
 
 Bar colour is based on the uncertain share in that five-minute bucket. Every bar
 remains fully opaque: Low uses five dark-to-bright blue shades and High uses five
