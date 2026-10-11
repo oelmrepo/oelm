@@ -302,6 +302,14 @@
     box-shadow: 0 8px 32px rgba(0,0,0,0.6), 0 0 0 1px rgba(16,185,129,0.1);
     animation: fadeSlideIn 0.15s ease;
   }
+  .bar-edit-overlay.embedded {
+    position: relative;
+    inset: auto;
+    z-index: auto;
+    width: 100%;
+    box-shadow: none;
+    animation: none;
+  }
   @keyframes fadeSlideIn {
     from { opacity: 0; transform: translateY(-6px); }
     to   { opacity: 1; transform: translateY(0); }
@@ -515,10 +523,185 @@
     letter-spacing: 0.03em;
   }
 
+  /* -- Five-minute interval facial cue -- */
+  .blendshape-modal-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 120;
+    display: grid;
+    place-items: center;
+    padding: 1rem;
+    background: rgba(3, 6, 14, 0.78);
+    backdrop-filter: blur(5px);
+    animation: fadeSlideIn 0.15s ease;
+  }
+  .blendshape-modal {
+    position: relative;
+    width: min(430px, calc(100vw - 2rem));
+    max-height: calc(100vh - 2rem);
+    overflow-y: auto;
+    background: #101522;
+    border: 1px solid #2d3b4f;
+    border-radius: 14px;
+    box-shadow: 0 22px 70px rgba(0,0,0,0.62);
+  }
+  .blendshape-modal.with-editor {
+    width: min(760px, calc(100vw - 2rem));
+  }
+  .blendshape-modal-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    align-items: start;
+  }
+  .blendshape-modal.with-editor .blendshape-modal-grid {
+    grid-template-columns: minmax(0, 1.15fr) minmax(290px, 0.85fr);
+  }
+  .blendshape-modal-close {
+    position: absolute;
+    top: 0.65rem;
+    right: 0.7rem;
+    z-index: 4;
+    display: grid;
+    place-items: center;
+    width: 32px;
+    height: 32px;
+    padding: 0;
+    background: rgba(15, 23, 42, 0.82);
+    border: 1px solid #334155;
+    border-radius: 50%;
+    color: #cbd5e1;
+    font-size: 1.2rem;
+    line-height: 1;
+    cursor: pointer;
+  }
+  .blendshape-preview-panel {
+    min-width: 0;
+    padding: 1.1rem 1.1rem 1rem;
+    text-align: center;
+  }
+  .blendshape-preview-panel h3 {
+    margin: 0.15rem 2.3rem 0.3rem;
+    color: var(--text);
+    font-size: 0.96rem;
+    font-weight: 600;
+    line-height: 1.35;
+  }
+  .blendshape-prediction-context {
+    color: var(--muted);
+    font-family: var(--mono);
+    font-size: 0.68rem;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+  }
+  .blendshape-face-shell {
+    position: relative;
+    width: 100%;
+    height: 300px;
+    margin: 0.35rem auto 0.5rem;
+    overflow: hidden;
+    border-radius: 10px;
+    background:
+      radial-gradient(circle at 50% 40%, rgba(80, 169, 201, 0.15), transparent 54%),
+      linear-gradient(180deg, rgba(20, 31, 46, 0.8), rgba(8, 12, 21, 0.55));
+  }
+  .blendshape-face-canvas,
+  .blendshape-face-canvas canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+  }
+  .blendshape-highlight-layer {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+  }
+  .blendshape-rank-marker text {
+    fill: #fde68a;
+    font-family: var(--mono);
+    font-size: 3.2px;
+    font-weight: 700;
+    paint-order: stroke;
+    stroke: rgba(15, 23, 42, 0.88);
+    stroke-width: 0.55px;
+    vector-effect: non-scaling-stroke;
+  }
+  .blendshape-face-status {
+    position: absolute;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    color: var(--muted);
+    font-family: var(--mono);
+    font-size: 0.7rem;
+    pointer-events: none;
+  }
+  .blendshape-face-error {
+    color: #fca5a5;
+  }
+  .blendshape-list {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.35rem;
+    margin: 0.2rem 0 0;
+    padding: 0;
+    text-align: left;
+  }
+  .blendshape-list-item {
+    display: flex;
+    align-items: center;
+    min-width: 0;
+    gap: 0.4rem;
+    padding: 0.38rem 0.48rem;
+    border: 1px solid rgba(71, 85, 105, 0.58);
+    border-radius: 6px;
+    background: rgba(15, 23, 42, 0.58);
+    color: #e2e8f0;
+    font-size: 0.7rem;
+  }
+  .blendshape-list-rank {
+    display: grid;
+    place-items: center;
+    flex: 0 0 20px;
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    background: rgba(251, 191, 36, 0.15);
+    color: #fbbf24;
+    font-family: var(--mono);
+    font-size: 0.62rem;
+    font-weight: 700;
+  }
+  .blendshape-demo-note {
+    margin-top: 0.3rem;
+    color: var(--muted);
+    font-size: 0.68rem;
+  }
+  .blendshape-edit-column {
+    min-width: 0;
+    padding: 3.2rem 1rem 1rem 0;
+  }
+
   ::-webkit-scrollbar { width:4px; }
   ::-webkit-scrollbar-track { background:transparent; }
   ::-webkit-scrollbar-thumb { background:var(--border); border-radius:2px; }
 
   @media (max-width: 960px) {
     .gateway-grid { grid-template-columns:1fr; }
+  }
+
+  @media (max-width: 700px) {
+    .blendshape-modal.with-editor .blendshape-modal-grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .blendshape-edit-column {
+      padding: 0 1rem 1rem;
+    }
+    .blendshape-face-shell {
+      height: 250px;
+    }
+    .blendshape-list {
+      grid-template-columns: minmax(0, 1fr);
+    }
   }

@@ -2,6 +2,11 @@ import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { createRoot } from 'react-dom/client';
 import { FaceLandmarker, FilesetResolver, DrawingUtils } from '@mediapipe/tasks-vision';
 import { FEATURE_ORDER } from './data/featureOrder.js';
+import {
+  BlendshapeFace,
+  readableBlendshapeName,
+  selectDemoBlendshapes,
+} from './blendshapeAnimation.js?v=blendshape-demo-3';
 
 async function loadPublicRuntimeConfig() {
   const config = window.OELM_CONFIG || {};
@@ -1265,7 +1270,7 @@ function bucketLevelPercentages(history, label, bucketMinutes = 5, editableSegme
 // ===============================================================
 // BAR EDIT PANEL - shown on bar click
 // ===============================================================
-function BarEditPanel({ label, bucketLabel, bucketKey, initialValues, currentValues, onSave, onClose, sessionId, cohortId, pauseAndReflectNumber, requireTextJustification, userId }) {
+function BarEditPanel({ label, bucketLabel, bucketKey, initialValues, currentValues, onSave, onClose, sessionId, cohortId, pauseAndReflectNumber, requireTextJustification, userId, embedded = false, showClose = true }) {
   // initialValues: one percentage per binary level, summing to 100.
   const getStartValues = () => {
     if (Array.isArray(currentValues) && currentValues.length === LEVEL_COUNT) return [...currentValues];
@@ -1368,10 +1373,10 @@ function BarEditPanel({ label, bucketLabel, bucketKey, initialValues, currentVal
 
 
   const e = React.createElement;
-  return e('div', { className:'bar-edit-overlay' },
+  return e('div', { className:`bar-edit-overlay${embedded ? ' embedded' : ''}` },
     e('h4', null,
       `Edit - ${label} - ${bucketLabel}`,
-      e('button', { onClick: onClose, title:'Close' }, 'x')
+      showClose ? e('button', { onClick: onClose, title:'Close' }, 'x') : null
     ),
     e('div', { className:'edit-level-row', style:{ marginBottom:'0.6rem', paddingBottom:'0.4rem', borderBottom:'1px solid #2d3350' } },
       e('div', { style:{ width:'16px' } }),
@@ -1454,13 +1459,81 @@ function BarEditPanel({ label, bucketLabel, bucketKey, initialValues, currentVal
   );
 }
 
+function IntervalExplanationPanel({ selection, onClose, onSave, sessionId, cohortId, pauseAndReflectNumber, requireTextJustification, userId }) {
+  useEffect(() => {
+    const handleKeyDown = event => {
+      if (event.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [onClose]);
+
+  if (!selection) return null;
+
+  const e = React.createElement;
+  const blendshapes = selection.blendshapes || [];
+  return e('div', {
+    className:'blendshape-modal-backdrop',
+    onMouseDown: event => {
+      if (event.target === event.currentTarget) onClose();
+    },
+  },
+    e('div', {
+      className:`blendshape-modal${selection.editable ? ' with-editor' : ''}`,
+      role:'dialog',
+      'aria-modal':'true',
+      'aria-labelledby':'blendshape-modal-title',
+    },
+      e('button', {
+        className:'blendshape-modal-close',
+        type:'button',
+        onClick:onClose,
+        'aria-label':'Close facial cue',
+      }, '\u00d7'),
+      e('div', { className:'blendshape-modal-grid' },
+        e('section', { className:'blendshape-preview-panel' },
+          e('h3', { id:'blendshape-modal-title' }, 'My most important facial movements for this AI prediction'),
+          e('div', { className:'blendshape-prediction-context' }, `${selection.label} - ${selection.bucketLabel}`),
+          e(BlendshapeFace, { blendshapes }),
+          e('div', { className:'blendshape-list', role:'list', 'aria-label':'Facial movements associated with this prediction' },
+            blendshapes.map((blendshape, index) => e('div', { className:'blendshape-list-item', role:'listitem', key:blendshape },
+              e('span', { className:'blendshape-list-rank', 'aria-hidden':'true' }, String(index + 1)),
+              e('span', null, readableBlendshapeName(blendshape)),
+            )),
+          ),
+          e('div', { className:'blendshape-demo-note' }, 'The AI relied most on these facial movements when estimating your emotional state.'),
+        ),
+        selection.editable
+          ? e('div', { className:'blendshape-edit-column' },
+              e(BarEditPanel, {
+                embedded:true,
+                showClose:false,
+                label:selection.label,
+                bucketLabel:selection.bucketLabel,
+                bucketKey:selection.bucketKey,
+                initialValues:selection.initialValues,
+                currentValues:selection.currentValues,
+                sessionId,
+                cohortId,
+                pauseAndReflectNumber,
+                requireTextJustification,
+                userId,
+                onSave,
+                onClose,
+              }),
+            )
+          : null,
+      ),
+    ),
+  );
+}
+
 // ===============================================================
-// LabelSplitCharts - with bar click -> edit overlay
+// LabelSplitCharts - with bar click -> facial cue and optional edit panel
 // ===============================================================
 function LabelSplitCharts({ history, sessionId, cohortId, overrides, setOverrides, editableSegmentId, pauseAndReflectNumber, canEdit, requireTextJustification, userId, onManualEditSaved }) {
   const chartRefs    = useRef([]);
-  // editState: { labelIdx, bucketIdx, bucketLabel, initialValues }
-  const [editState, setEditState] = useState(null);
+  const [selectedInterval, setSelectedInterval] = useState(null);
 
   // Build chart data for label at idx
   function getChartData(label) {
@@ -1564,7 +1637,6 @@ function LabelSplitCharts({ history, sessionId, cohortId, overrides, setOverride
     // Attach click handler (remove previous first to avoid stacking on re-renders)
     div.removeAllListeners('plotly_click');
     div.on('plotly_click', (data) => {
-      if (!canEdit) return;
       const pt = data.points?.[0];
       if (!pt) return;
       const bucketIdx   = pt.pointIndex;
@@ -1572,11 +1644,20 @@ function LabelSplitCharts({ history, sessionId, cohortId, overrides, setOverride
       const chartData2 = getChartData(label);
       const bucketLabel = chartData2.labels[bucketIdx];
       if (!chartData2.visibleMask?.[bucketIdx]) return;
-      if (!chartData2.editableMask[bucketIdx]) return;
       const bucketKey = chartData2.bucketKeys[bucketIdx];
       const initialValues = LEVEL_LABELS.map((_, li) => baseChartData.percentagesPerLevel?.[li]?.[bucketIdx] ?? 0);
       const currentValues = LEVEL_LABELS.map((_, li) => chartData2.percentagesPerLevel?.[li]?.[bucketIdx] ?? 0);
-      setEditState({ labelIdx: idx, label, bucketIdx, bucketLabel, bucketKey, initialValues, currentValues });
+      setSelectedInterval({
+        labelIdx:idx,
+        label,
+        bucketIdx,
+        bucketLabel,
+        bucketKey,
+        initialValues,
+        currentValues,
+        blendshapes:selectDemoBlendshapes(label, bucketKey, 5),
+        editable:Boolean(canEdit && chartData2.editableMask[bucketIdx]),
+      });
     });
   }
 
@@ -1585,12 +1666,12 @@ function LabelSplitCharts({ history, sessionId, cohortId, overrides, setOverride
   }, [history, overrides, editableSegmentId, canEdit]);
 
   function handleSave(newVals) {
-    if (!editState) return;
-    const { label, bucketKey } = editState;
+    if (!selectedInterval) return;
+    const { label, bucketKey } = selectedInterval;
     const key = `${label}:${bucketKey}`;
     setOverrides(prev => ({ ...prev, [key]: newVals }));
     onManualEditSaved?.();
-    setEditState(null);
+    setSelectedInterval(null);
   }
 
   const e = React.createElement;
@@ -1599,46 +1680,40 @@ function LabelSplitCharts({ history, sessionId, cohortId, overrides, setOverride
       style:{display:'grid', gridTemplateColumns:'repeat(2,minmax(0,1fr))', gap:'0.75rem', marginBottom:'0.75rem'}
     },
       LABEL_COLS.map((label, idx) => {
-        const isEditing = editState?.labelIdx === idx;
         return e('div', { key:label, style:{ position:'relative' } },
           e('div', { className:'panel', style:{padding:'0.6rem'} },
             e('div', { className:'panel-header' }, panelTitle(`${label} split`)),
             e('div', { style:{fontSize:'0.72rem', color:'#9ba3c4', marginTop:'0.15rem', padding:'0 0.1rem'} }, '5 Min Windows'),
-            canEdit
-              ? e('div', { className:'chart-click-hint' }, 'Click a bar to contest AI predictions you disagree with')
-              : null,
+            e('div', { className:'chart-click-hint' },
+              canEdit
+                ? 'Click a bar to view its facial cue or contest the AI prediction'
+                : 'Click a bar to view its facial cue'
+            ),
             e('div', {
               ref: el => chartRefs.current[idx] = el,
               style:{
                 width:'100%',
                 minHeight:'160px',
                 marginTop:'0.5rem',
-                cursor: canEdit ? 'pointer' : 'default',
+                cursor:'pointer',
               },
             }),
           ),
-          // Edit overlay - positioned above the card
-          isEditing ? e('div', {
-            style:{ position:'absolute', top:0, left:'50%', transform:'translateX(-50%)', zIndex:30, width:'290px' }
-          },
-            e(BarEditPanel, {
-              label,
-              bucketLabel: editState.bucketLabel,
-              bucketKey: editState.bucketKey,
-              initialValues: editState.initialValues,
-              currentValues: editState.currentValues,
-              sessionId,
-              cohortId,
-              pauseAndReflectNumber,
-              requireTextJustification,
-              userId,
-              onSave: handleSave,
-              onClose: () => setEditState(null),
-            })
-          ) : null,
         );
       })
-    )
+    ),
+    selectedInterval
+      ? e(IntervalExplanationPanel, {
+          selection:selectedInterval,
+          sessionId,
+          cohortId,
+          pauseAndReflectNumber,
+          requireTextJustification,
+          userId,
+          onSave:handleSave,
+          onClose:() => setSelectedInterval(null),
+        })
+      : null,
   );
 }
 
