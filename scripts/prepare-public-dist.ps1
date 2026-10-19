@@ -12,6 +12,9 @@ Copy-Item -LiteralPath (Join-Path $sourceRoot 'config.js') -Destination (Join-Pa
 Copy-Item -LiteralPath (Join-Path $sourceRoot 'data\featureOrder.js') -Destination (Join-Path $distRoot 'data\featureOrder.js') -Force
 Copy-Item -LiteralPath (Join-Path $sourceRoot 'data\featureAggregation.js') -Destination (Join-Path $distRoot 'data\featureAggregation.js') -Force
 
+Copy-Item -LiteralPath (Join-Path $sourceRoot 'blendshapeAnimation.js') -Destination (Join-Path $distRoot 'blendshapeAnimation.js') -Force
+Copy-Item -LiteralPath (Join-Path $projectRoot 'assets') -Destination (Join-Path $projectRoot 'dist') -Recurse -Force
+
 $localConfig = Join-Path $distRoot 'config.local.js'
 if (Test-Path -LiteralPath $localConfig) {
   Remove-Item -LiteralPath $localConfig
