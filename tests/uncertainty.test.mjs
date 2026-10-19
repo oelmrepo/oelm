@@ -52,3 +52,15 @@ test('bar colour uses five distinct opaque shades from the same colour family', 
   assert.equal(uncertaintyBarColor(darkBlue, brightBlue, 5 / 30), '#38BDF8');
   assert.equal(uncertaintyBarColor(darkBlue, brightBlue, 20 / 30), '#176791');
 });
+
+test('uncertainty enrichment preserves model metadata for prediction delivery', () => {
+  const prediction = {
+    model_version: 'xgb260-static-seed1729-v1',
+    feature_schema: '52-blendshapes-x-mean-std-min-max-median',
+    Engagement: { label: 1, probabilities: { 0: 0.4, 1: 0.6 }, threshold: 0.5 },
+  };
+  const result = addDecisionUncertainty(prediction, ['Engagement']);
+  assert.equal(result.model_version, prediction.model_version);
+  assert.equal(result.feature_schema, prediction.feature_schema);
+  assert.equal(prediction.Engagement.certainty, undefined);
+});

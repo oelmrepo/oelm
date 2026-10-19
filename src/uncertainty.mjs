@@ -16,7 +16,7 @@ export function decisionCertainty(highProbability, threshold) {
 }
 
 export function addDecisionUncertainty(prediction, labels) {
-  const enriched = {};
+  const enriched = { ...prediction };
   for (const label of labels) {
     const result = prediction[label];
     const certainty = decisionCertainty(
