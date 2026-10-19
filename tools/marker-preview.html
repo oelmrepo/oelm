@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <base href="../">
+  <title>Face marker verification</title>
+  <script type="importmap">
+    {"imports": {
+      "react": "https://esm.sh/react@18",
+      "react-dom/client": "https://esm.sh/react-dom@18/client",
+      "three": "../node_modules/three/build/three.module.js",
+      "three/addons/": "../node_modules/three/examples/jsm/"
+    }}
+  </script>
+  <link rel="stylesheet" href="src/styles.css?v=blendshape-help-1">
+  <style>
+    body { margin: 0; background: #0b1220; color: #e2e8f0; font: 15px system-ui; }
+    main { max-width: 960px; padding: 28px; margin: auto; }
+    h1 { font-size: 25px; margin: 0 0 8px; }
+    p { line-height: 1.5; color: #b8c4d4; }
+    label { display: inline-flex; flex-direction: column; gap: 6px; margin: 8px 16px 16px 0; }
+    select, button { font: inherit; padding: 8px; border: 1px solid #40516a; color: #e2e8f0; background: #172337; border-radius: 6px; }
+    #preview { max-width: 100%; }
+    .blendshape-face-shell { height: 360px; }
+    ol { line-height: 1.8; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Face marker verification</h1>
+    <p>The dot is attached to an actual moving mesh vertex. Its number identifies the movement below. Hidden or unavailable anchors are omitted.</p>
+    <div id="root"></div>
+    <p>Check: the dot follows the same facial surface throughout the animation and after resizing. This preview verifies placement; it does not measure model feature importance.</p>
+  </main>
+  <script type="module">
+    import React, { useState } from 'react';
+    import { createRoot } from 'react-dom/client';
+    import { BlendshapeFace, DEMO_BLENDSHAPES, readableBlendshapeName } from './src/blendshapeAnimation.js?v=surface-markers-1';
+    import { BlendshapeName } from './src/blendshapeName.js?v=blendshape-help-1';
+    const e = React.createElement;
+    const combined = ['browInnerUp', 'eyeBlinkLeft', 'mouthSmileLeft', 'mouthSmileRight', 'jawOpen'];
+    function Preview() {
+      const [selection, setSelection] = useState('combined');
+      const [width, setWidth] = useState('480');
+      const names = selection === 'combined' ? combined : [selection];
+      return e(React.Fragment, null,
+        e('label', null, 'Movement', e('select', { value: selection, onChange: event => setSelection(event.target.value) },
+          e('option', { value: 'combined' }, 'Combined movements'),
+          DEMO_BLENDSHAPES.map(name => e('option', { value: name, key: name }, name)))),
+        e('label', null, 'Preview width', e('select', { value: width, onChange: event => setWidth(event.target.value) },
+          [280, 480, 720].map(value => e('option', { value: String(value), key: value }, `${value} px`)))),
+        e('div', { id: 'preview', style: { width: `${width}px` } }, e(BlendshapeFace, { blendshapes: names })),
+        e('div', { className: 'blendshape-list', role: 'list', style: { maxWidth: `${width}px` } },
+          names.map((name, index) => e('div', { className: 'blendshape-list-item', role: 'listitem', key: name },
+            e('span', { className: 'blendshape-list-rank' }, String(index + 1)),
+            e(BlendshapeName, { name, label: readableBlendshapeName(name) })))));
+    }
+    createRoot(document.getElementById('root')).render(e(Preview));
+  </script>
+</body>
+</html>

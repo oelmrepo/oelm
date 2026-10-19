@@ -3,6 +3,10 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "test:markers": "node --test tests/blendshape_markers.test.mjs",
     "test:features": "node --test tests/feature_aggregation.test.mjs"
+  },
+  "devDependencies": {
+    "three": "0.186.0"
   }
 }

@@ -3,7 +3,9 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { KTX2Loader } from 'three/addons/loaders/KTX2Loader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
-import { FEATURE_ORDER } from './data/featureOrder.js';
+import { FEATURE_ORDER } from './data/featureOrder.js?v=xgb260-static-seed1729-v1';
+import { findMorphAnchor, projectMorphAnchor, toFaceCapMorphName } from './blendshapeMarkers.js?v=surface-markers-1';
+export { toFaceCapMorphName } from './blendshapeMarkers.js?v=surface-markers-1';
 
 const AGGREGATE_SUFFIX = /_(mean|std|min|max|median|skew|kurt)$/;
 const FACE_MODEL_URL = './assets/facecap.glb';
@@ -39,13 +41,6 @@ export function selectDemoBlendshape(emotion, bucketKey) {
   return selectDemoBlendshapes(emotion, bucketKey, 1)[0] ?? null;
 }
 
-export function toFaceCapMorphName(blendshape) {
-  if (!blendshape) return '';
-  if (['jawLeft', 'jawRight', 'mouthLeft', 'mouthRight'].includes(blendshape)) return blendshape;
-  if (blendshape.endsWith('Left')) return `${blendshape.slice(0, -4)}_L`;
-  if (blendshape.endsWith('Right')) return `${blendshape.slice(0, -5)}_R`;
-  return blendshape;
-}
 
 export function readableBlendshapeName(blendshape) {
   if (!blendshape) return 'Facial movement unavailable';
@@ -65,41 +60,6 @@ export function readableBlendshapeName(blendshape) {
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
-function highlightPoint(blendshape) {
-  const isLeft = blendshape?.endsWith('Left');
-  const isRight = blendshape?.endsWith('Right');
-  const sideX = isLeft ? 62 : isRight ? 38 : 50;
-
-  if (blendshape?.startsWith('brow')) {
-    if (blendshape === 'browInnerUp') return { x: 50, y: 38 };
-    return { x: sideX, y: 38 };
-  }
-  if (blendshape?.startsWith('eye')) return { x: sideX, y: 45 };
-  if (blendshape?.startsWith('cheek')) return { x: sideX, y: 55 };
-  if (blendshape?.startsWith('nose')) return { x: sideX === 50 ? 50 : 50 + (sideX - 50) * 0.45, y: 54 };
-  if (blendshape?.startsWith('jaw')) return { x: sideX, y: 77 };
-  if (blendshape?.startsWith('mouth')) return { x: sideX, y: 67 };
-  return { x: 50, y: 49 };
-}
-
-function highlightPoints(blendshapes) {
-  const occurrences = new Map();
-  const offsets = [0, -4, 4, -7, 7];
-  return blendshapes.map((blendshape, index) => {
-    const point = highlightPoint(blendshape);
-    const key = `${point.x}:${point.y}`;
-    const occurrence = occurrences.get(key) ?? 0;
-    occurrences.set(key, occurrence + 1);
-    return {
-      ...point,
-      x: point.x + offsets[occurrence % offsets.length],
-      y: point.y + Math.floor(occurrence / offsets.length) * 5,
-      index,
-      blendshape,
-    };
-  });
-}
-
 function disposeMaterial(material) {
   if (!material) return;
   for (const value of Object.values(material)) {
@@ -116,12 +76,18 @@ export function BlendshapeFace({ blendshape = null, blendshapes = null }) {
       : [];
   const selectedKey = selectedBlendshapes.join('|');
   const mountRef = useRef(null);
+  const modelContextRef = useRef(null);
+  const markerElementsRef = useRef(new Map());
+  const selectedBlendshapesRef = useRef(selectedBlendshapes);
   const selectedMorphsRef = useRef(selectedBlendshapes.map(toFaceCapMorphName));
   const [status, setStatus] = useState('loading');
-  const points = highlightPoints(selectedBlendshapes);
+  const [missingMarkers, setMissingMarkers] = useState([]);
 
   useEffect(() => {
+    selectedBlendshapesRef.current = selectedBlendshapes;
     selectedMorphsRef.current = selectedBlendshapes.map(toFaceCapMorphName);
+    const context = modelContextRef.current;
+    if (context) setMissingMarkers(selectedBlendshapes.filter(name => !context.anchors.get(name)));
   }, [selectedKey]);
 
   useEffect(() => {
@@ -133,6 +99,7 @@ export function BlendshapeFace({ blendshape = null, blendshapes = null }) {
     let resizeObserver = null;
     let loadedScene = null;
     const morphMeshes = [];
+    const surfaceMeshes = [];
 
     let renderer;
     try {
@@ -169,6 +136,7 @@ export function BlendshapeFace({ blendshape = null, blendshapes = null }) {
       renderer.setSize(width, height, false);
       camera.aspect = width / height;
       camera.updateProjectionMatrix();
+
     };
     resizeObserver = new ResizeObserver(resize);
     resizeObserver.observe(mount);
@@ -188,7 +156,9 @@ export function BlendshapeFace({ blendshape = null, blendshapes = null }) {
         if (disposed) return;
         loadedScene = gltf.scene;
         loadedScene.traverse(object => {
+          if (object.isMesh) surfaceMeshes.push(object);
           if (object.isMesh && object.morphTargetDictionary && object.morphTargetInfluences) {
+            object.morphTargetInfluences.fill(0);
             object.frustumCulled = false;
             morphMeshes.push(object);
           }
@@ -205,6 +175,14 @@ export function BlendshapeFace({ blendshape = null, blendshapes = null }) {
         camera.lookAt(0, size.y * 0.02, 0);
 
         scene.add(loadedScene);
+        loadedScene.updateMatrixWorld(true);
+        camera.updateMatrixWorld(true);
+        const anchors = new Map(DEMO_BLENDSHAPES.map(name => [
+          name, findMorphAnchor(toFaceCapMorphName(name), morphMeshes, surfaceMeshes, camera),
+        ]));
+        modelContextRef.current = { morphMeshes, camera, anchors };
+        setMissingMarkers(selectedBlendshapesRef.current.filter(name => !anchors.get(name)));
+
         setStatus(morphMeshes.length ? 'ready' : 'error');
       },
       undefined,
@@ -239,6 +217,16 @@ export function BlendshapeFace({ blendshape = null, blendshapes = null }) {
       }
       previousMorphs = selectedMorphSet;
 
+      scene.updateMatrixWorld(true);
+      camera.updateMatrixWorld(true);
+      const context = modelContextRef.current;
+      for (const [index, name] of selectedBlendshapesRef.current.entries()) {
+        const element = markerElementsRef.current.get(index);
+        if (!element) continue;
+        const point = projectMorphAnchor(context?.anchors.get(name), surfaceMeshes, camera);
+        element.style.display = point ? '' : 'none';
+        if (point) element.setAttribute('transform', `translate(${point.x} ${point.y})`);
+      }
       renderer.render(scene, camera);
       animationFrame = requestAnimationFrame(animate);
     };
@@ -246,6 +234,7 @@ export function BlendshapeFace({ blendshape = null, blendshapes = null }) {
 
     return () => {
       disposed = true;
+      modelContextRef.current = null;
       cancelAnimationFrame(animationFrame);
       resizeObserver?.disconnect();
       ktx2Loader.dispose();
@@ -269,18 +258,24 @@ export function BlendshapeFace({ blendshape = null, blendshapes = null }) {
       preserveAspectRatio: 'none',
       'aria-hidden': 'true',
     },
-      points.map(point => e('g', {
-        key:`${point.blendshape}:${point.index}`,
-        className:'blendshape-rank-marker',
+      selectedBlendshapes.map((name, index) => e('g', {
+        key: `${name}:${index}`,
+        ref: element => {
+          if (element) markerElementsRef.current.set(index, element);
+          else markerElementsRef.current.delete(index);
+        },
+        className: 'blendshape-rank-marker',
+        style: { display: 'none' },
       },
-        e('text', {
-          x:point.x,
-          y:point.y,
-          dy:'0.35em',
-          textAnchor:'middle',
-        }, String(point.index + 1)),
+        e('title', null, readableBlendshapeName(name)),
+        e('circle', { cx: 0, cy: 0, r: 0.65, fill: '#fde68a' }),
+        e('text', { x: 0, y: -1.8, textAnchor: 'middle' }, String(index + 1)),
       )),
     ),
+    status === 'ready' && missingMarkers.length
+      ? e('div', { className: 'blendshape-marker-note', role: 'status' },
+          'Marker unavailable: ' + missingMarkers.map(readableBlendshapeName).join(', '))
+      : null,
     status === 'loading'
       ? e('div', { className: 'blendshape-face-status' }, 'Loading face...')
       : null,

@@ -13,6 +13,9 @@ Copy-Item -LiteralPath (Join-Path $sourceRoot 'data\featureOrder.js') -Destinati
 Copy-Item -LiteralPath (Join-Path $sourceRoot 'data\featureAggregation.js') -Destination (Join-Path $distRoot 'data\featureAggregation.js') -Force
 
 Copy-Item -LiteralPath (Join-Path $sourceRoot 'blendshapeAnimation.js') -Destination (Join-Path $distRoot 'blendshapeAnimation.js') -Force
+Copy-Item -LiteralPath (Join-Path $sourceRoot 'blendshapeMarkers.js') -Destination (Join-Path $distRoot 'blendshapeMarkers.js') -Force
+Copy-Item -LiteralPath (Join-Path $sourceRoot 'blendshapeName.js') -Destination (Join-Path $distRoot 'blendshapeName.js') -Force
+Copy-Item -LiteralPath (Join-Path $sourceRoot 'blendshapeDescriptions.js') -Destination (Join-Path $distRoot 'blendshapeDescriptions.js') -Force
 Copy-Item -LiteralPath (Join-Path $projectRoot 'assets') -Destination (Join-Path $projectRoot 'dist') -Recurse -Force
 
 $localConfig = Join-Path $distRoot 'config.local.js'

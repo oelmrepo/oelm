@@ -2,7 +2,8 @@ import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { createRoot } from 'react-dom/client';
 import { FaceLandmarker, FilesetResolver, DrawingUtils } from '@mediapipe/tasks-vision';
 import { FEATURE_ORDER } from './data/featureOrder.js?v=xgb260-static-seed1729-v1';
-import { BlendshapeFace, readableBlendshapeName, selectDemoBlendshapes } from './blendshapeAnimation.js?v=blendshape-demo-3';
+import { BlendshapeFace, readableBlendshapeName, selectDemoBlendshapes } from './blendshapeAnimation.js?v=surface-markers-1';
+import { BlendshapeName } from './blendshapeName.js?v=blendshape-help-1';
 import { aggregateStaticWindow } from './data/featureAggregation.js?v=xgb260-static-seed1729-v1';
 
 const API_REQUEST_TIMEOUT_MS = 5_000;
@@ -57,6 +58,7 @@ function createRequestId() {
   if (typeof crypto !== 'undefined' && crypto.randomUUID) return crypto.randomUUID();
   return `${Date.now()}-${Math.random().toString(16).slice(2)}-${Math.random().toString(16).slice(2)}`;
 }
+
 
 
 async function loadPublicRuntimeConfig() {
@@ -1817,7 +1819,7 @@ function IntervalExplanationPanel({ selection, onClose, onSave, sessionId, cohor
           e('div', { className:'blendshape-list', role:'list', 'aria-label':'Facial movements associated with this prediction' },
             blendshapes.map((blendshape, index) => e('div', { className:'blendshape-list-item', role:'listitem', key:blendshape },
               e('span', { className:'blendshape-list-rank', 'aria-hidden':'true' }, String(index + 1)),
-              e('span', null, readableBlendshapeName(blendshape)),
+              e(BlendshapeName, { name: blendshape, label: readableBlendshapeName(blendshape) }),
             )),
           ),
           e('div', { className:'blendshape-demo-note' }, 'The AI relied most on these facial movements when estimating your emotional state.'),
