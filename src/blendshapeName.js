@@ -37,9 +37,10 @@ export function BlendshapeName({ name, label }) {
       },
     },
       e('svg', { width: 16, height: 16, viewBox: '0 0 24 24', fill: 'none',
-        stroke: 'currentColor', strokeWidth: 1.7, 'aria-hidden': true },
-        e('path', { d: 'M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z' }),
-        e('circle', { cx: 12, cy: 12, r: 3 }))),
+        stroke: 'currentColor', strokeWidth: 1.7, strokeLinecap: 'round', 'aria-hidden': true },
+        e('circle', { cx: 12, cy: 12, r: 9 }),
+        e('path', { d: 'M12 11v6' }),
+        e('circle', { cx: 12, cy: 7.5, r: 0.8, fill: 'currentColor', stroke: 'none' }))),
     visible ? e('span', { id, role: 'tooltip', className: 'blendshape-info-tooltip' }, describeBlendshape(name)) : null,
   );
 }

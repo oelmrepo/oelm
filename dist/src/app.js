@@ -3,7 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { FaceLandmarker, FilesetResolver, DrawingUtils } from '@mediapipe/tasks-vision';
 import { FEATURE_ORDER } from './data/featureOrder.js?v=xgb260-static-seed1729-v1';
 import { BlendshapeFace, readableBlendshapeName, selectDemoBlendshapes } from './blendshapeAnimation.js?v=surface-markers-1';
-import { BlendshapeName } from './blendshapeName.js?v=blendshape-help-1';
+import { BlendshapeName } from './blendshapeName.js?v=blendshape-help-2';
 import { aggregateStaticWindow } from './data/featureAggregation.js?v=xgb260-static-seed1729-v1';
 
 const API_REQUEST_TIMEOUT_MS = 5_000;
