@@ -90,24 +90,32 @@ overrides, saved probabilities, and simulated predictions all use only Low/High.
 
 ### Five-minute uncertainty display
 
-The five-minute Low/High split charts also summarize decision uncertainty from
-the same 10-second binary predictions. For each label, the browser normalizes the
-distance between the XGBoost High probability and that label's validation-selected
-decision threshold. A certainty of `0` lies on the decision boundary and a
-certainty of `1` lies at probability `0` or `1`. Predictions below the current
-certainty cutoff of `0.2` are counted as uncertain.
+The five-minute Low/High split charts summarize uncertainty from the same
+10-second binary predictions. The browser first normalizes the Low and High
+scores so they sum to one, then calculates binary entropy in bits. Entropy is
+`0` for a fully certain prediction and `1` when Low and High are equally likely.
+Each emotion uses its own cohort-size-weighted entropy quartiles:
 
-Bar colour is based on the uncertain share in that five-minute bucket. Every bar
+| Emotion | Q1 upper | Q2 upper | Q3 upper | Q4 upper |
+| --- | ---: | ---: | ---: | ---: |
+| Boredom | 0.847309 | 0.934911 | 0.982326 | 1.000000 |
+| Confusion | 0.927642 | 0.969864 | 0.992769 | 1.000000 |
+| Engagement | 0.739752 | 0.852231 | 0.940701 | 1.000000 |
+| Frustration | 0.708629 | 0.744157 | 0.777835 | 1.000000 |
+
+Predictions in Q4, the highest entropy quartile for that emotion, are counted as
+uncertain.
+
+Bar colour is based on the Q4 share in that five-minute bucket. Every bar
 remains fully opaque: Low uses five dark-to-bright blue shades and High uses five
 dark-to-bright orange shades. Five discrete bands make neighboring five-minute
 results easier to distinguish than a continuous gradient. A larger uncertain
 share selects a darker shade of the same level colour, and a light outline keeps
 the darkest bars visible against the chart background. The heatmap legend shows
 this relationship with explicit 100%-to-0% uncertainty endpoints.
-Hovering over a bar reports the uncertain count, actual prediction count,
-uncertain share, and average decision certainty. Partial intervals therefore use
-their real number of valid predictions rather than assuming every bucket contains
-30.
+Hovering over a bar reports the Q4 uncertain count and actual prediction count.
+Partial intervals therefore use their real number of valid predictions rather
+than assuming every bucket contains 30.
 
 ## API contract
 

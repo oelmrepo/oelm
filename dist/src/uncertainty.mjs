@@ -1,33 +1,52 @@
-export const UNCERTAIN_CERTAINTY_CUTOFF = 0.2;
+export const EMOTION_UNCERTAINTY_THRESHOLDS = Object.freeze({
+  Boredom: Object.freeze([0.847309, 0.934911, 0.982326, 1]),
+  Confusion: Object.freeze([0.927642, 0.969864, 0.992769, 1]),
+  Engagement: Object.freeze([0.739752, 0.852231, 0.940701, 1]),
+  Frustration: Object.freeze([0.708629, 0.744157, 0.777835, 1]),
+});
+
 export const UNCERTAINTY_COLOR_STEPS = 5;
+export const HIGHEST_UNCERTAINTY_QUARTILE = 4;
 
-export function decisionCertainty(highProbability, threshold) {
-  if (!Number.isFinite(highProbability) || highProbability < 0 || highProbability > 1) {
-    throw new RangeError('High probability must be between 0 and 1.');
+export function binaryEntropy(rawP0, rawP1) {
+  if (![rawP0, rawP1].every(value => Number.isFinite(value) && value >= 0)) {
+    throw new RangeError('Binary probabilities must be finite and non-negative.');
   }
-  if (!Number.isFinite(threshold) || threshold <= 0 || threshold >= 1) {
-    throw new RangeError('Decision threshold must be between 0 and 1.');
-  }
+  const sum = rawP0 + rawP1;
+  if (sum <= 0) throw new RangeError('Binary probabilities must have a positive sum.');
 
-  const certainty = highProbability < threshold
-    ? (threshold - highProbability) / threshold
-    : (highProbability - threshold) / (1 - threshold);
-  return Math.max(0, Math.min(1, certainty));
+  const probabilities = [rawP0 / sum, rawP1 / sum];
+  const entropy = -probabilities.reduce((total, probability) => (
+    probability === 0 ? total : total + probability * Math.log2(probability)
+  ), 0);
+  return Math.max(0, Math.min(1, entropy));
 }
 
-export function addDecisionUncertainty(prediction, labels) {
+export function uncertaintyQuartile(emotion, entropy) {
+  if (!Number.isFinite(entropy) || entropy < 0 || entropy > 1) {
+    throw new RangeError('Binary entropy must be between 0 and 1.');
+  }
+  const thresholds = EMOTION_UNCERTAINTY_THRESHOLDS[emotion];
+  if (!thresholds) throw new RangeError(`No uncertainty thresholds configured for ${emotion}.`);
+  const thresholdIndex = thresholds.findIndex(threshold => entropy <= threshold);
+  return thresholdIndex === -1 ? HIGHEST_UNCERTAINTY_QUARTILE : thresholdIndex + 1;
+}
+
+export function addEntropyUncertainty(prediction, labels) {
   const enriched = { ...prediction };
   for (const label of labels) {
     const result = prediction[label];
-    const certainty = decisionCertainty(
+    const entropy = binaryEntropy(
+      Number(result.probabilities[0]),
       Number(result.probabilities[1]),
-      Number(result.threshold),
     );
+    const quartile = uncertaintyQuartile(label, entropy);
     enriched[label] = {
       ...result,
-      certainty,
-      uncertainty: 1 - certainty,
-      uncertain: certainty < UNCERTAIN_CERTAINTY_CUTOFF,
+      certainty: 1 - entropy,
+      uncertainty: entropy,
+      uncertaintyQuartile: quartile,
+      uncertain: quartile === HIGHEST_UNCERTAINTY_QUARTILE,
     };
   }
   return enriched;

@@ -2,35 +2,50 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
-  UNCERTAIN_CERTAINTY_CUTOFF,
+  EMOTION_UNCERTAINTY_THRESHOLDS,
+  HIGHEST_UNCERTAINTY_QUARTILE,
   UNCERTAINTY_COLOR_STEPS,
-  addDecisionUncertainty,
-  decisionCertainty,
+  addEntropyUncertainty,
+  binaryEntropy,
   uncertaintyBarColor,
+  uncertaintyQuartile,
 } from '../src/uncertainty.mjs';
 
-test('uncertainty cutoff flags only the closest 20% of normalized boundary distance', () => {
-  assert.equal(UNCERTAIN_CERTAINTY_CUTOFF, 0.2);
+test('emotion-specific uncertainty thresholds match the calibrated quartiles', () => {
+  assert.deepEqual(EMOTION_UNCERTAINTY_THRESHOLDS, {
+    Boredom: [0.847309, 0.934911, 0.982326, 1],
+    Confusion: [0.927642, 0.969864, 0.992769, 1],
+    Engagement: [0.739752, 0.852231, 0.940701, 1],
+    Frustration: [0.708629, 0.744157, 0.777835, 1],
+  });
 });
 
-test('decision certainty is zero at the learned boundary and one at either extreme', () => {
-  const threshold = 0.47;
-  assert.equal(decisionCertainty(threshold, threshold), 0);
-  assert.equal(decisionCertainty(0, threshold), 1);
-  assert.equal(decisionCertainty(1, threshold), 1);
+test('binary entropy normalizes raw scores and handles certain predictions', () => {
+  assert.equal(binaryEntropy(2, 2), 1);
+  assert.equal(binaryEntropy(0, 7), 0);
+  assert.ok(Math.abs(binaryEntropy(1, 3) - 0.8112781244591328) < 1e-12);
 });
 
-test('prediction enrichment marks near-boundary output as uncertain', () => {
+test('quartiles use inclusive upper thresholds for each emotion', () => {
+  for (const [emotion, thresholds] of Object.entries(EMOTION_UNCERTAINTY_THRESHOLDS)) {
+    assert.equal(uncertaintyQuartile(emotion, thresholds[0]), 1);
+    assert.equal(uncertaintyQuartile(emotion, thresholds[0] + 1e-7), 2);
+    assert.equal(uncertaintyQuartile(emotion, thresholds[1] + 1e-7), 3);
+    assert.equal(uncertaintyQuartile(emotion, thresholds[2] + 1e-7), 4);
+  }
+});
+
+test('prediction enrichment marks only the highest entropy quartile as uncertain', () => {
   const prediction = {
     Engagement: {
       label: 1,
       level: 'High',
-      probabilities: { 0: 0.53, 1: 0.47 },
+      probabilities: { 0: 0.4, 1: 0.6 },
       threshold: 0.46,
     },
   };
-  const result = addDecisionUncertainty(prediction, ['Engagement']).Engagement;
-  assert.ok(result.certainty < UNCERTAIN_CERTAINTY_CUTOFF);
+  const result = addEntropyUncertainty(prediction, ['Engagement']).Engagement;
+  assert.equal(result.uncertaintyQuartile, HIGHEST_UNCERTAINTY_QUARTILE);
   assert.equal(result.uncertain, true);
   assert.ok(Math.abs(result.certainty + result.uncertainty - 1) < 1e-12);
 });
@@ -59,7 +74,7 @@ test('uncertainty enrichment preserves model metadata for prediction delivery', 
     feature_schema: '52-blendshapes-x-mean-std-min-max-median',
     Engagement: { label: 1, probabilities: { 0: 0.4, 1: 0.6 }, threshold: 0.5 },
   };
-  const result = addDecisionUncertainty(prediction, ['Engagement']);
+  const result = addEntropyUncertainty(prediction, ['Engagement']);
   assert.equal(result.model_version, prediction.model_version);
   assert.equal(result.feature_schema, prediction.feature_schema);
   assert.equal(prediction.Engagement.certainty, undefined);

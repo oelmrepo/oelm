@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { createRoot } from 'react-dom/client';
 import { FaceLandmarker, FilesetResolver, DrawingUtils } from '@mediapipe/tasks-vision';
 import { FEATURE_ORDER } from './data/featureOrder.js?v=xgb260-static-seed1729-v1';
-import { UNCERTAIN_CERTAINTY_CUTOFF, addDecisionUncertainty, uncertaintyBarColor } from './uncertainty.mjs?v=uncertainty-4';
+import { addEntropyUncertainty, uncertaintyBarColor } from './uncertainty.mjs?v=uncertainty-5';
 import { aggregateStaticWindow } from './data/featureAggregation.js?v=xgb260-static-seed1729-v1';
 
 const API_REQUEST_TIMEOUT_MS = 5_000;
@@ -565,7 +565,7 @@ async function classifyWindow(aggregatedFeatures) {
       console.warn('[API] Rejected non-binary prediction from', url);
       return null;
     }
-    return addDecisionUncertainty(payload, LABEL_COLS);
+    return addEntropyUncertainty(payload, LABEL_COLS);
   } catch (err) {
     console.error('[API] classify error:', err);
     return null;
@@ -2682,6 +2682,7 @@ function App() {
           predicted_at: ts,
           active_elapsed_ms: activeElapsedMs,
           certainty: {},
+          uncertaintyQuartile: {},
           uncertain: {},
         };
         row.segment_id = activeSegmentRef.current;
@@ -2691,6 +2692,7 @@ function App() {
           if (prediction[lbl] === undefined) continue;
           row[lbl] = prediction[lbl].label;
           row.certainty[lbl] = prediction[lbl].certainty;
+          row.uncertaintyQuartile[lbl] = prediction[lbl].uncertaintyQuartile;
           row.uncertain[lbl] = prediction[lbl].uncertain;
         }
         setHistory(h => [...h.slice(-4999), row]);
@@ -3046,24 +3048,19 @@ function App() {
   useEffect(() => () => handleStop(), []);
 
   const injectDummy = useCallback(() => {
-    const dummy = {};
+    const rawDummy = {};
     for (const lbl of LABEL_COLS) {
       const high = Math.random();
       const threshold = 0.5;
       const label = Number(high >= threshold);
-      const certainty = label === 0
-        ? (threshold - high) / threshold
-        : (high - threshold) / (1 - threshold);
-      dummy[lbl] = {
+      rawDummy[lbl] = {
         label,
         level: LEVEL_LABELS[label],
         probabilities: { 0:+(1 - high).toFixed(4), 1:+high.toFixed(4) },
         threshold,
-        certainty:+certainty.toFixed(5),
-        uncertainty:+(1 - certainty).toFixed(5),
-        uncertain: certainty < UNCERTAIN_CERTAINTY_CUTOFF,
       };
     }
+    const dummy = addEntropyUncertainty(rawDummy, LABEL_COLS);
     setHistory(h => {
       const lastActiveElapsedMs = h.length
         ? (h[h.length - 1].active_elapsed_ms ?? h.length * WINDOW_SECONDS * 1000)
@@ -3075,11 +3072,13 @@ function App() {
         pause_and_reflect_number: activeSegmentRef.current,
         segment_start_ts: segmentStartedAtWallClockRef.current,
         certainty: {},
+        uncertaintyQuartile: {},
         uncertain: {},
       };
       for (const lbl of LABEL_COLS) {
         row[lbl] = dummy[lbl].label;
         row.certainty[lbl] = dummy[lbl].certainty;
+        row.uncertaintyQuartile[lbl] = dummy[lbl].uncertaintyQuartile;
         row.uncertain[lbl] = dummy[lbl].uncertain;
       }
       return [...h, row];
