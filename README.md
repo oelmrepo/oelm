@@ -106,13 +106,22 @@ Each emotion uses its own cohort-size-weighted entropy quartiles:
 Predictions in Q4, the highest entropy quartile for that emotion, are counted as
 uncertain.
 
-Bar colour is based on the Q4 share in that five-minute bucket. Every bar
-remains fully opaque: Low uses five dark-to-bright blue shades and High uses five
-dark-to-bright orange shades. Five discrete bands make neighboring five-minute
-results easier to distinguish than a continuous gradient. A larger uncertain
-share selects a darker shade of the same level colour, and a light outline keeps
-the darkest bars visible against the chart background. The heatmap legend shows
-this relationship with explicit 100%-to-0% uncertainty endpoints.
+Bar colour is based on the Q4 share in that five-minute bucket. The Q4-share
+quartiles were calculated from cohort blocks and combined using block-count
+weights:
+
+| Emotion | Q1/Q2 cutoff | Q2/Q3 cutoff | Q3/Q4 cutoff |
+| --- | ---: | ---: | ---: |
+| Boredom | 32.09% | 51.00% | 68.78% |
+| Confusion | 31.71% | 47.82% | 69.68% |
+| Engagement | 29.20% | 51.45% | 70.70% |
+| Frustration | 26.31% | 50.11% | 75.29% |
+
+Every bar remains fully opaque: Low uses four dark-to-bright blue shades and
+High uses four dark-to-bright orange shades. A larger Q4 share selects a darker
+quartile shade of the same level colour, and a light outline keeps the darkest
+bars visible against the chart background. The legend labels the four bands from
+Q4 highest to Q1 lowest.
 Hovering over a bar reports the Q4 uncertain count and actual prediction count.
 Partial intervals therefore use their real number of valid predictions rather
 than assuming every bucket contains 30.

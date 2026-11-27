@@ -3,6 +3,7 @@ import test from 'node:test';
 
 import {
   EMOTION_UNCERTAINTY_THRESHOLDS,
+  EMOTION_WINDOW_QUARTILE_THRESHOLDS,
   HIGHEST_UNCERTAINTY_QUARTILE,
   UNCERTAINTY_COLOR_STEPS,
   addEntropyUncertainty,
@@ -17,6 +18,15 @@ test('emotion-specific uncertainty thresholds match the calibrated quartiles', (
     Confusion: [0.927642, 0.969864, 0.992769, 1],
     Engagement: [0.739752, 0.852231, 0.940701, 1],
     Frustration: [0.708629, 0.744157, 0.777835, 1],
+  });
+});
+
+test('five-minute Q4-share thresholds match the weighted cohort block quartiles', () => {
+  assert.deepEqual(EMOTION_WINDOW_QUARTILE_THRESHOLDS, {
+    Boredom: [0.32087211, 0.51003586, 0.68780323],
+    Confusion: [0.31706888, 0.4781592, 0.69678368],
+    Engagement: [0.29203017, 0.51445161, 0.70704326],
+    Frustration: [0.26308387, 0.50106679, 0.75288937],
   });
 });
 
@@ -50,22 +60,18 @@ test('prediction enrichment marks only the highest entropy quartile as uncertain
   assert.ok(Math.abs(result.certainty + result.uncertainty - 1) < 1e-12);
 });
 
-test('bar colour uses five distinct opaque shades from the same colour family', () => {
+test('bar colour uses four emotion-specific quartile shades from the same colour family', () => {
   const darkBlue = '#0C4A6E';
   const brightBlue = '#38BDF8';
-  assert.equal(uncertaintyBarColor(darkBlue, brightBlue, 0), brightBlue);
-  assert.equal(uncertaintyBarColor(darkBlue, brightBlue, 1), darkBlue);
-  const shades = Array.from({ length: UNCERTAINTY_COLOR_STEPS }, (_, index) => (
-    uncertaintyBarColor(
-      darkBlue,
-      brightBlue,
-      index / UNCERTAINTY_COLOR_STEPS,
-    )
+  assert.equal(uncertaintyBarColor(darkBlue, brightBlue, 'Boredom', 0), brightBlue);
+  assert.equal(uncertaintyBarColor(darkBlue, brightBlue, 'Boredom', 1), darkBlue);
+  const shades = [0, 0.4, 0.6, 0.9].map(rate => (
+    uncertaintyBarColor(darkBlue, brightBlue, 'Boredom', rate)
   ));
   assert.equal(new Set(shades).size, UNCERTAINTY_COLOR_STEPS);
-  assert.deepEqual(shades, ['#38BDF8', '#2DA0D6', '#2284B3', '#176791', '#0C4A6E']);
-  assert.equal(uncertaintyBarColor(darkBlue, brightBlue, 5 / 30), '#38BDF8');
-  assert.equal(uncertaintyBarColor(darkBlue, brightBlue, 20 / 30), '#176791');
+  assert.deepEqual(shades, ['#38BDF8', '#2997CA', '#1B709C', '#0C4A6E']);
+  assert.equal(uncertaintyBarColor(darkBlue, brightBlue, 'Engagement', 0.29), '#38BDF8');
+  assert.equal(uncertaintyBarColor(darkBlue, brightBlue, 'Engagement', 0.3), '#2997CA');
 });
 
 test('uncertainty enrichment preserves model metadata for prediction delivery', () => {

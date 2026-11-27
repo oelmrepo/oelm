@@ -5,7 +5,14 @@ export const EMOTION_UNCERTAINTY_THRESHOLDS = Object.freeze({
   Frustration: Object.freeze([0.708629, 0.744157, 0.777835, 1]),
 });
 
-export const UNCERTAINTY_COLOR_STEPS = 5;
+export const EMOTION_WINDOW_QUARTILE_THRESHOLDS = Object.freeze({
+  Boredom: Object.freeze([0.32087211, 0.51003586, 0.68780323]),
+  Confusion: Object.freeze([0.31706888, 0.4781592, 0.69678368]),
+  Engagement: Object.freeze([0.29203017, 0.51445161, 0.70704326]),
+  Frustration: Object.freeze([0.26308387, 0.50106679, 0.75288937]),
+});
+
+export const UNCERTAINTY_COLOR_STEPS = 4;
 export const HIGHEST_UNCERTAINTY_QUARTILE = 4;
 
 export function binaryEntropy(rawP0, rawP1) {
@@ -59,13 +66,13 @@ function parseHexColor(hexColor) {
   return [1, 3, 5].map(offset => Number.parseInt(hexColor.slice(offset, offset + 2), 16));
 }
 
-export function uncertaintyBarColor(uncertainColor, certainColor, uncertainRate) {
+export function uncertaintyBarColor(uncertainColor, certainColor, emotion, uncertainRate) {
   if (uncertainRate === null || uncertainRate === undefined) return certainColor;
   const boundedRate = Math.max(0, Math.min(1, uncertainRate));
-  const band = Math.min(
-    UNCERTAINTY_COLOR_STEPS - 1,
-    Math.floor(boundedRate * UNCERTAINTY_COLOR_STEPS),
-  );
+  const thresholds = EMOTION_WINDOW_QUARTILE_THRESHOLDS[emotion];
+  if (!thresholds) throw new RangeError(`No window uncertainty thresholds configured for ${emotion}.`);
+  const thresholdIndex = thresholds.findIndex(threshold => boundedRate <= threshold);
+  const band = thresholdIndex === -1 ? UNCERTAINTY_COLOR_STEPS - 1 : thresholdIndex;
   const visualRate = band / (UNCERTAINTY_COLOR_STEPS - 1);
   const dark = parseHexColor(uncertainColor);
   const bright = parseHexColor(certainColor);

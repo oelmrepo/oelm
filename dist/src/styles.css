@@ -537,11 +537,14 @@
     width:min(320px,100%);
   }
   .uncertainty-axis-labels {
-    display:flex;
-    justify-content:space-between;
+    display:grid;
+    grid-template-columns:repeat(4,1fr);
     margin-left:34px;
     margin-bottom:0.2rem;
   }
+  .uncertainty-axis-labels span { text-align:center; }
+  .uncertainty-axis-labels span:first-child { text-align:left; }
+  .uncertainty-axis-labels span:last-child { text-align:right; }
   .uncertainty-heatmap-row {
     display:grid;
     grid-template-columns:28px minmax(150px,280px);
@@ -556,19 +559,17 @@
   }
   .uncertainty-gradient-low {
     background:linear-gradient(90deg,
-      #0C4A6E 0 20%,
-      #176791 20% 40%,
-      #2284B3 40% 60%,
-      #2DA0D6 60% 80%,
-      #38BDF8 80% 100%);
+      #0C4A6E 0 25%,
+      #1B709C 25% 50%,
+      #2997CA 50% 75%,
+      #38BDF8 75% 100%);
   }
   .uncertainty-gradient-high {
     background:linear-gradient(90deg,
-      #7C2D12 0 20%,
-      #9B3F13 20% 40%,
-      #BB5014 40% 60%,
-      #DA6215 60% 80%,
-      #F97316 80% 100%);
+      #7C2D12 0 25%,
+      #A64413 25% 50%,
+      #CF5C15 50% 75%,
+      #F97316 75% 100%);
   }
   .uncertainty-heatmap-note {
     margin-left:auto;
