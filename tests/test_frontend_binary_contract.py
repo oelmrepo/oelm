@@ -95,7 +95,14 @@ class FrontendBinaryContractTests(unittest.TestCase):
         self.assertIn("queueRawBlendshapeBatch(false)", self.source)
         self.assertIn("queueRawBlendshapeBatch(true)", self.source)
         self.assertIn("participantRequest('save_blendshape_batch'", self.source)
-        self.assertIn("const res = await fetchWithRetry(ADMIN_API_URL", self.source)
+        start = self.source.index("async function participantRequest(")
+        end = self.source.index("function isSessionLockedError(", start)
+        participant_request = self.source[start:end]
+        self.assertIn(
+            "['save_log', 'save_manual_override'].includes(action) ? fetchWithTimeout : fetchWithRetry",
+            participant_request,
+        )
+        self.assertIn("await requestFetch(ADMIN_API_URL", participant_request)
         self.assertNotIn("CompressionStream", self.source)
 
     def test_participant_relogin_restores_binary_history(self) -> None:

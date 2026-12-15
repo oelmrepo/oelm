@@ -20,28 +20,6 @@ export const DEMO_BLENDSHAPES = [
   ),
 ];
 
-function stableHash(text) {
-  let hash = 2166136261;
-  for (let index = 0; index < text.length; index += 1) {
-    hash ^= text.charCodeAt(index);
-    hash = Math.imul(hash, 16777619);
-  }
-  return hash >>> 0;
-}
-
-export function selectDemoBlendshapes(emotion, bucketKey, count = 5) {
-  if (!DEMO_BLENDSHAPES.length || count <= 0) return [];
-  const seed = `${emotion}:${bucketKey}`;
-  return [...DEMO_BLENDSHAPES]
-    .sort((left, right) => stableHash(`${seed}:${left}`) - stableHash(`${seed}:${right}`))
-    .slice(0, Math.min(count, DEMO_BLENDSHAPES.length));
-}
-
-export function selectDemoBlendshape(emotion, bucketKey) {
-  return selectDemoBlendshapes(emotion, bucketKey, 1)[0] ?? null;
-}
-
-
 export function readableBlendshapeName(blendshape) {
   if (!blendshape) return 'Facial movement unavailable';
   const preferredLabels = {
@@ -68,7 +46,7 @@ function disposeMaterial(material) {
   material.dispose?.();
 }
 
-export function BlendshapeFace({ blendshape = null, blendshapes = null }) {
+export function BlendshapeFace({ blendshape = null, blendshapes = null, showMarkers = true, markerRanks = null }) {
   const selectedBlendshapes = Array.isArray(blendshapes) && blendshapes.length
     ? blendshapes.filter(Boolean)
     : blendshape
@@ -258,7 +236,7 @@ export function BlendshapeFace({ blendshape = null, blendshapes = null }) {
       preserveAspectRatio: 'none',
       'aria-hidden': 'true',
     },
-      selectedBlendshapes.map((name, index) => e('g', {
+      showMarkers ? selectedBlendshapes.map((name, index) => e('g', {
         key: `${name}:${index}`,
         ref: element => {
           if (element) markerElementsRef.current.set(index, element);
@@ -269,10 +247,10 @@ export function BlendshapeFace({ blendshape = null, blendshapes = null }) {
       },
         e('title', null, readableBlendshapeName(name)),
         e('circle', { cx: 0, cy: 0, r: 0.65, fill: '#fde68a' }),
-        e('text', { x: 0, y: -1.8, textAnchor: 'middle' }, String(index + 1)),
-      )),
+        e('text', { x: 0, y: -1.8, textAnchor: 'middle' }, String(markerRanks?.[index] ?? index + 1)),
+      )) : null,
     ),
-    status === 'ready' && missingMarkers.length
+    showMarkers && status === 'ready' && missingMarkers.length
       ? e('div', { className: 'blendshape-marker-note', role: 'status' },
           'Marker unavailable: ' + missingMarkers.map(readableBlendshapeName).join(', '))
       : null,

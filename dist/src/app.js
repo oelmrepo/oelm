@@ -2,9 +2,10 @@ import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { createRoot } from 'react-dom/client';
 import { FaceLandmarker, FilesetResolver, DrawingUtils } from '@mediapipe/tasks-vision';
 import { FEATURE_ORDER } from './data/featureOrder.js?v=xgb260-static-seed1729-v1';
-import { BlendshapeFace, readableBlendshapeName, selectDemoBlendshapes } from './blendshapeAnimation.js?v=surface-markers-1';
-import { BlendshapeName } from './blendshapeName.js?v=blendshape-help-2';
+import { BlendshapeFace, readableBlendshapeName } from './blendshapeAnimation.js?v=feature-toggle-1';
+import { BlendshapeName } from './blendshapeName.js?v=feature-toggle-1';
 import { aggregateStaticWindow } from './data/featureAggregation.js?v=xgb260-static-seed1729-v1';
+import { aggregateFeatureExplanations, explanationDisplayState } from './featureImportance.js?v=tree-shap-1';
 
 const API_REQUEST_TIMEOUT_MS = 5_000;
 const API_RETRY_DELAY_MS = 250;
@@ -127,7 +128,7 @@ const SHOW_WEBCAM_PANEL = false;
 const SHOW_DEBUG_PANEL = false;
 let adminSessionToken = '';
 let participantSessionToken = '';
-const MANUAL_OVERRIDE_TABLE = 'manual_overrides';
+let participantOutboxSessionId = '';
 const PAUSE_REFLECTION_AOI_TABLE = 'pause_reflection_aoi';
 const MANUAL_OVERRIDE_CHANGE_THRESHOLD_PERCENT = 20;
 const LABEL_SPLIT_MIN_BUCKET_MS = 1 * 1000;
@@ -574,39 +575,6 @@ async function classifyWindow(aggregatedFeatures) {
 // ===============================================================
 // SUPABASE HELPERS
 // ===============================================================
-async function sbRequest(table, method, body, params, options = {}) {
-  if (!SUPABASE_URL || !SUPABASE_KEY) return null;
-  let url = `${SUPABASE_URL}/rest/v1/${table}`;
-  if (params) url += '?' + new URLSearchParams(params).toString();
-  const extraHeaders = options.headers || {};
-  const preferHeader = options.prefer
-    ? `${options.prefer},return=representation`
-    : 'return=representation';
-  const requestFetch = method === 'GET' || options.retry ? fetchWithRetry : fetchWithTimeout;
-  const res = await requestFetch(url, {
-    method,
-    headers: {
-      'Content-Type': 'application/json',
-      'apikey': SUPABASE_KEY,
-      'Authorization': `Bearer ${SUPABASE_KEY}`,
-      'Prefer': preferHeader,
-      ...extraHeaders,
-    },
-    body: body ? JSON.stringify(body) : undefined,
-  });
-  if (!res.ok) {
-    const t = await res.text();
-    const error = new Error(`Supabase ${res.status}: ${t.slice(0, 200)}`);
-    error.status = res.status;
-    error.terminal = res.status === 423 || /SESSION_LOCKED|session is locked/i.test(t);
-    throw error;
-  }
-  if (res.status === 204) return null;
-  const contentType = res.headers.get('content-type') || '';
-  if (!contentType.includes('application/json')) return null;
-  return res.json();
-}
-
 const RELIABILITY_DB_NAME = 'oelm-reliability';
 const RELIABILITY_STORE_NAME = 'request-outbox';
 const RELIABILITY_DB_VERSION = 1;
@@ -694,13 +662,22 @@ function deliveryEventItem({ requestId, sessionId, userId, cohortId, pauseNumber
 async function deliverOutboxItem(item) {
   const nextAttempt = Number(item.attempts || 0) + 1;
   const payload = { ...item.payload };
+  if (!participantSessionToken || payload.session_id !== participantOutboxSessionId) {
+    throw new Error('Sign in to this participant session to send its queued data.');
+  }
   if (item.kind === 'prediction') {
     payload.delivery_status = nextAttempt === 1 ? 'saved' : 'recovered';
     payload.delivery_attempts = nextAttempt;
+    const result = await participantRequest('save_prediction', { prediction: payload });
+    if (result?.saved !== true || result.request_id !== item.request_id) {
+      throw new Error('The server did not confirm the prediction save.');
+    }
+    return { nextAttempt, payload };
   }
-  await sbRequest(item.table, 'POST', payload, item.params || null, {
-    prefer: item.prefer || undefined,
-  });
+  const action = { pause_aoi: 'save_pause_aoi', delivery_event: 'save_delivery_event' }[item.kind];
+  if (!action) throw new Error('Unknown queued data type.');
+  const result = await participantRequest(action, { payload });
+  if (result?.saved !== true) throw new Error('The server did not confirm the save.');
   return { nextAttempt, payload };
 }
 
@@ -711,6 +688,7 @@ async function flushReliabilityOutbox() {
     const now = Date.now();
     for (const item of items) {
       if (Number(item.next_attempt_at || 0) > now) continue;
+      if (!participantSessionToken || item.payload.session_id !== participantOutboxSessionId) continue;
       try {
         const delivered = await deliverOutboxItem(item);
         await outboxDelete(item.outbox_id);
@@ -789,14 +767,6 @@ function queueDeliveryEvent(details) {
 window.addEventListener('online', () => { void flushReliabilityOutbox(); });
 window.setInterval(() => { void flushReliabilityOutbox(); }, 5_000);
 
-async function validateCohortAccessCode(accessCode) {
-  const rows = await sbRequest('rpc/validate_cohort_access_code', 'POST', {
-    p_access_code: accessCode,
-  }, null, { retry: true });
-  const row = Array.isArray(rows) ? rows[0] : rows;
-  return row?.cohort_id ? normalizeCohortRow(row) : null;
-}
-
 async function adminRequest(action, payload = {}, token = adminSessionToken) {
   if (!ADMIN_API_URL || !SUPABASE_KEY) throw new Error('Administrator API is not configured.');
   const requestFetch = ['participant_login', 'list_cohorts', 'overview'].includes(action)
@@ -822,7 +792,8 @@ async function participantRequest(action, payload = {}, token = participantSessi
   }
   // Participant writes carry an idempotent batch ID, so one bounded retry is
   // safe if the response is lost or the service is temporarily unavailable.
-  const res = await fetchWithRetry(ADMIN_API_URL, {
+  const requestFetch = ['save_log', 'save_manual_override'].includes(action) ? fetchWithTimeout : fetchWithRetry;
+  const res = await requestFetch(ADMIN_API_URL, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -857,6 +828,7 @@ function restorePredictionHistory(rows) {
     const segmentId = Number(stored?.segment_id || stored?.pause_and_reflect_number || 1);
     const predictedAt = stored?.predicted_at || new Date().toISOString();
     const row = {
+      request_id: stored?.request_id || null,
       predicted_at: predictedAt,
       active_elapsed_ms: Number(stored?.active_elapsed_ms) || ((index + 1) * WINDOW_SECONDS * 1000),
       segment_id: segmentId,
@@ -869,6 +841,14 @@ function restorePredictionHistory(rows) {
     }
     return row;
   }).filter(row => LABEL_COLS.some(label => row[label] === 0 || row[label] === 1));
+}
+
+async function loadFeatureExplanations(emotion, requestIds) {
+  if (!participantSessionToken) throw new Error('Participant session is unavailable.');
+  return participantRequest('feature_explanations', {
+    emotion,
+    request_ids: requestIds,
+  });
 }
 
 async function saveRawBlendshapeBatch(values, startedAt, endedAt, batchId, token = participantSessionToken) {
@@ -894,22 +874,6 @@ function normalizeCohortRow(row) {
     description: row.task_description || '',
     active: row.active !== false,
   };
-}
-
-async function createSession(label = '', cohortId = '', userId = '', activityType = '') {
-  const sessionUuid = (typeof crypto !== 'undefined' && crypto.randomUUID) ? crypto.randomUUID() : null;
-  const payload = {
-    label,
-    participant_id: userId,
-    cohort_id: cohortId,
-    activity_type: activityType,
-  };
-  if (sessionUuid) {
-    payload.session_id = sessionUuid;
-  }
-
-  const data = await sbRequest('sessions', 'POST', payload);
-  return data?.[0]?.session_id ?? data?.[0]?.id ?? null;
 }
 
 async function insertPrediction(
@@ -1008,9 +972,6 @@ async function saveManualOverride(
     : 0;
 
   const overrideAt = new Date().toISOString();
-  const pauseFilter = (pauseAndReflectNumber === null || pauseAndReflectNumber === undefined)
-    ? 'is.null'
-    : `eq.${pauseAndReflectNumber}`;
 
   const nextPayload = {
     session_id:          sessionUuid,
@@ -1029,53 +990,11 @@ async function saveManualOverride(
     status:              true,
   };
 
-  // Deactivate previously active row(s) for the same bucket/label/session (+ pause bucket).
-  await sbRequest(MANUAL_OVERRIDE_TABLE, 'PATCH', {
-    status: false,
-  }, {
-    session_id: `eq.${sessionUuid}`,
-    cohort_id: `eq.${cohortId}`,
-    participant_id: userId ? `eq.${userId}` : 'is.null',
-    bucket_label: `eq.${bucketLabel}`,
-    label_col: `eq.${labelCol}`,
-    pause_and_reflect_number: pauseFilter,
-    status: 'eq.true',
-  });
-
-  try {
-    return await sbRequest(MANUAL_OVERRIDE_TABLE, 'POST', nextPayload);
-  } catch (err) {
-    const msg = String(err || '');
-    if (!msg.includes('23505') && !/duplicate/i.test(msg)) throw err;
-
-    throw new Error(
-      'Manual override history is blocked by an old Supabase unique constraint. Run docs/supabase-manual-overrides-history.sql, then try saving again.',
-    );
-  }
+  return participantRequest('save_manual_override', { payload: nextPayload });
 }
 
-async function clearManualOverride(sessionUuid, cohortId, bucketLabel, labelCol) {
-  if (!sessionUuid) return null;
-  return sbRequest(MANUAL_OVERRIDE_TABLE, 'PATCH', {
-    status: false,
-  }, {
-    session_id: `eq.${sessionUuid}`,
-    cohort_id: `eq.${cohortId}`,
-    bucket_label: `eq.${bucketLabel}`,
-    label_col: `eq.${labelCol}`,
-    status: 'eq.true',
-  });
-}
-
-async function getManualOverrides(sessionUuid, cohortId) {
-  if (!sessionUuid) return [];
-  return sbRequest(MANUAL_OVERRIDE_TABLE, 'GET', null, {
-    select: 'bucket_label,label_col,level_percentages',
-    session_id: `eq.${sessionUuid}`,
-    cohort_id: `eq.${cohortId}`,
-    status: 'eq.true',
-    order: 'overridden_at.desc',
-  });
+async function getManualOverrideState(sessionUuid) {
+  return participantRequest('manual_overrides', { session_id: sessionUuid });
 }
 
 async function fetchCohorts() {
@@ -1090,20 +1009,6 @@ async function createCohortCredential(group) {
 
 async function lockCohortSessions(cohortId) {
   return adminRequest('lock_cohort', { cohort_id: cohortId });
-}
-
-async function getManualOverrideCount(sessionUuid, cohortId, userId) {
-  if (!sessionUuid) return 0;
-  const filters = {
-    select: 'overridden_at',
-    session_id: `eq.${sessionUuid}`,
-    cohort_id: `eq.${cohortId}`,
-    order: 'overridden_at.desc',
-    limit: '10000',
-  };
-  filters.participant_id = userId ? `eq.${userId}` : 'is.null';
-  const rows = await sbRequest(MANUAL_OVERRIDE_TABLE, 'GET', null, filters) || [];
-  return Array.isArray(rows) ? rows.length : 0;
 }
 
 async function fetchAdminSessionOverview() {
@@ -1298,7 +1203,7 @@ async function logEvent(sessionId, cohortId, eventName, eventData = {}, userId =
       vlearn_url: vlearn_url ?? learning_url ?? null,
       created_at: now,
     };
-    return await sbRequest('logs', 'POST', modernPayload);
+    return await participantRequest('save_log', { payload: modernPayload });
   } catch (e) {
     console.warn('[logEvent]', eventName, e);
   }
@@ -1497,6 +1402,7 @@ function bucketLevelPercentages(history, label, bucketMinutes = 5, editableSegme
   const ms = bucketMinutes * 60 * 1000;
   const rawRows = (history || [])
     .map(r => ({
+      requestId: r.request_id || null,
       activeElapsedMs: Number.isFinite(r.active_elapsed_ms) ? r.active_elapsed_ms : null,
       ts: new Date(r.predicted_at).getTime(),
       segmentStartTs: Number.isFinite(r.segment_start_ts) ? r.segment_start_ts : null,
@@ -1512,6 +1418,7 @@ function bucketLevelPercentages(history, label, bucketMinutes = 5, editableSegme
       editableMask: [],
       bucketDurationMs: [],
       visibleMask: [],
+      bucketRequestIds: [],
     };
   }
 
@@ -1531,6 +1438,7 @@ function bucketLevelPercentages(history, label, bucketMinutes = 5, editableSegme
   const editableMask = [];
   const bucketDurationMs = [];
   const visibleMask = [];
+  const bucketRequestIds = [];
   const counts = [];
 
   uniqueSegmentIds.forEach((segmentId, segIdx) => {
@@ -1554,6 +1462,7 @@ function bucketLevelPercentages(history, label, bucketMinutes = 5, editableSegme
       { length: localBucketCount },
       () => Array(LEVEL_COUNT).fill(0),
     );
+    const localRequestIds = Array.from({ length: localBucketCount }, () => []);
     for (const r of segmentRows) {
       if (r.level < 0 || r.level >= LEVEL_COUNT) continue;
       let idx = localBucketCount - 1;
@@ -1565,6 +1474,7 @@ function bucketLevelPercentages(history, label, bucketMinutes = 5, editableSegme
       }
       if (r.ts === dedupedBoundaries[localBucketCount]) idx = localBucketCount - 1;
       localCounts[idx][r.level] += 1;
+      if (r.requestId) localRequestIds[idx].push(r.requestId);
     }
 
     for (let i = 0; i < localBucketCount; i++) {
@@ -1577,6 +1487,7 @@ function bucketLevelPercentages(history, label, bucketMinutes = 5, editableSegme
       bucketDurationMs.push(durationMs);
       visibleMask.push(durationMs >= LABEL_SPLIT_MIN_BUCKET_MS);
       counts.push(localCounts[i]);
+      bucketRequestIds.push([...new Set(localRequestIds[i])]);
     }
   });
 
@@ -1585,7 +1496,7 @@ function bucketLevelPercentages(history, label, bucketMinutes = 5, editableSegme
     const total = c.reduce((s, x) => s + x, 0) || 0;
     for (let i = 0; i < LEVEL_COUNT; i++) percentagesPerLevel[i].push(total ? +(c[i] / total * 100).toFixed(0) : 0);
   }
-  return { labels, percentagesPerLevel, bucketKeys, editableMask, bucketDurationMs, visibleMask };
+  return { labels, percentagesPerLevel, bucketKeys, editableMask, bucketDurationMs, visibleMask, bucketRequestIds };
 }
 
 // ===============================================================
@@ -1781,6 +1692,11 @@ function BarEditPanel({ label, bucketLabel, bucketKey, initialValues, currentVal
 }
 
 function IntervalExplanationPanel({ selection, onClose, onSave, sessionId, cohortId, pauseAndReflectNumber, requireTextJustification, userId }) {
+  const [selectedMovements, setSelectedMovements] = useState([]);
+  const selectionIdentity = selection
+    ? `${selection.label}:${selection.bucketKey || selection.bucketLabel}`
+    : '';
+
   useEffect(() => {
     const handleKeyDown = event => {
       if (event.key === 'Escape') onClose();
@@ -1789,10 +1705,27 @@ function IntervalExplanationPanel({ selection, onClose, onSave, sessionId, cohor
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [onClose]);
 
+  useEffect(() => {
+    setSelectedMovements([]);
+  }, [selectionIdentity]);
+
   if (!selection) return null;
 
   const e = React.createElement;
   const blendshapes = selection.blendshapes || [];
+  const explanationStatus = selection.explanationStatus || 'preparing';
+  const explanationReady = explanationStatus === 'ready';
+  const selectedMovementSet = new Set(selectedMovements);
+  const hasSelectedMovements = selectedMovements.length > 0;
+  const animatedBlendshapes = hasSelectedMovements
+    ? blendshapes.filter(blendshape => selectedMovementSet.has(blendshape))
+    : blendshapes;
+  const markerRanks = animatedBlendshapes.map(blendshape => blendshapes.indexOf(blendshape) + 1);
+  const toggleMovement = blendshape => {
+    setSelectedMovements(current => current.includes(blendshape)
+      ? current.filter(name => name !== blendshape)
+      : [...current, blendshape]);
+  };
   return e('div', {
     className:'blendshape-modal-backdrop',
     onMouseDown: event => {
@@ -1815,14 +1748,41 @@ function IntervalExplanationPanel({ selection, onClose, onSave, sessionId, cohor
         e('section', { className:'blendshape-preview-panel' },
           e('h3', { id:'blendshape-modal-title' }, 'My most important facial movements for this AI prediction'),
           e('div', { className:'blendshape-prediction-context' }, `${selection.label} - ${selection.bucketLabel}`),
-          e(BlendshapeFace, { blendshapes }),
-          e('div', { className:'blendshape-list', role:'list', 'aria-label':'Facial movements associated with this prediction' },
-            blendshapes.map((blendshape, index) => e('div', { className:'blendshape-list-item', role:'listitem', key:blendshape },
-              e('span', { className:'blendshape-list-rank', 'aria-hidden':'true' }, String(index + 1)),
-              e(BlendshapeName, { name: blendshape, label: readableBlendshapeName(blendshape) }),
-            )),
-          ),
-          e('div', { className:'blendshape-demo-note' }, 'The AI relied most on these facial movements when estimating your emotional state.'),
+          e(BlendshapeFace, {
+            blendshapes:explanationReady ? animatedBlendshapes : [],
+            showMarkers:hasSelectedMovements,
+            markerRanks,
+          }),
+          explanationReady ? e('div', { className:'blendshape-list', role:'list', 'aria-label':'Facial movements associated with this prediction' },
+            blendshapes.map((blendshape, index) => {
+              const label = readableBlendshapeName(blendshape);
+              const isSelected = selectedMovementSet.has(blendshape);
+              return e('div', {
+                className:`blendshape-list-item${isSelected ? ' is-selected' : ''}`,
+                role:'listitem',
+                key:blendshape,
+              },
+              e('button', {
+                className:'blendshape-feature-toggle',
+                type:'button',
+                'aria-pressed':isSelected,
+                'aria-label':`${isSelected ? 'Stop focusing' : 'Focus on'} ${label}`,
+                onClick:() => toggleMovement(blendshape),
+              },
+                e('span', { className:'blendshape-list-rank', 'aria-hidden':'true' }, String(index + 1)),
+                e('span', { className:'blendshape-name-label' }, label),
+              ),
+              e(BlendshapeName, { name:blendshape, label, showLabel:false }),
+            );}),
+          ) : null,
+          e('div', { className:'blendshape-demo-note' },
+            explanationStatus === 'preparing'
+              ? 'The AI explanation is being prepared. This view will update automatically.'
+              : explanationStatus === 'failed'
+                ? 'The facial-movement explanation is not available for this interval.'
+                : hasSelectedMovements
+              ? `${selectedMovements.length} facial movement${selectedMovements.length === 1 ? '' : 's'} selected. Select again to remove.`
+              : 'The AI relied most on these facial movements when estimating your emotional state. Select one or more to focus the animation.'),
         ),
         selection.editable
           ? e('div', { className:'blendshape-edit-column' },
@@ -1855,6 +1815,59 @@ function IntervalExplanationPanel({ selection, onClose, onSave, sessionId, cohor
 function LabelSplitCharts({ history, sessionId, cohortId, overrides, setOverrides, editableSegmentId, pauseAndReflectNumber, canEdit, requireTextJustification, userId, onManualEditSaved }) {
   const chartRefs    = useRef([]);
   const [selectedInterval, setSelectedInterval] = useState(null);
+
+  useEffect(() => {
+    if (!selectedInterval || selectedInterval.explanationStatus !== 'preparing') return undefined;
+    const requestIds = selectedInterval.requestIds || [];
+    if (!requestIds.length) {
+      setSelectedInterval(current => current ? { ...current, explanationStatus:'failed' } : current);
+      return undefined;
+    }
+
+    let cancelled = false;
+    let refreshTimer = null;
+    let attempts = 0;
+    const selectionKey = `${selectedInterval.label}:${selectedInterval.bucketKey}`;
+    const refresh = async () => {
+      attempts += 1;
+      try {
+        const response = await loadFeatureExplanations(selectedInterval.label, requestIds);
+        if (cancelled) return;
+        const rows = response?.explanations || [];
+        const derivedStatus = explanationDisplayState(rows, response?.expected_count ?? requestIds.length);
+        const ranked = aggregateFeatureExplanations(rows, 5);
+        const status = derivedStatus === 'preparing' && attempts >= 40
+          ? (ranked.length ? 'ready' : 'failed')
+          : derivedStatus;
+        setSelectedInterval(current => {
+          if (!current || `${current.label}:${current.bucketKey}` !== selectionKey) return current;
+          return {
+            ...current,
+            explanationStatus:status,
+            blendshapes:ranked.map(item => item.blendshape),
+            explanationCoverage:rows.filter(row => row?.status === 'ready').length,
+          };
+        });
+        if (status === 'preparing') refreshTimer = window.setTimeout(refresh, 3000);
+      } catch (error) {
+        if (cancelled) return;
+        if (attempts < 40 && (!error.status || error.status === 429 || error.status >= 500)) {
+          refreshTimer = window.setTimeout(refresh, 3000);
+          return;
+        }
+        console.error('[Feature importance] Could not load explanations:', error);
+        setSelectedInterval(current => {
+          if (!current || `${current.label}:${current.bucketKey}` !== selectionKey) return current;
+          return { ...current, explanationStatus:'failed' };
+        });
+      }
+    };
+    refresh();
+    return () => {
+      cancelled = true;
+      if (refreshTimer !== null) window.clearTimeout(refreshTimer);
+    };
+  }, [selectedInterval?.label, selectedInterval?.bucketKey, selectedInterval?.explanationStatus]);
 
   // Build chart data for label at idx
   function getChartData(label) {
@@ -1966,6 +1979,7 @@ function LabelSplitCharts({ history, sessionId, cohortId, overrides, setOverride
       const bucketLabel = chartData2.labels[bucketIdx];
       if (!chartData2.visibleMask?.[bucketIdx]) return;
       const bucketKey = chartData2.bucketKeys[bucketIdx];
+      const requestIds = chartData2.bucketRequestIds?.[bucketIdx] || [];
       const initialValues = LEVEL_LABELS.map((_, li) => baseChartData.percentagesPerLevel?.[li]?.[bucketIdx] ?? 0);
       const currentValues = LEVEL_LABELS.map((_, li) => chartData2.percentagesPerLevel?.[li]?.[bucketIdx] ?? 0);
       setSelectedInterval({
@@ -1976,7 +1990,9 @@ function LabelSplitCharts({ history, sessionId, cohortId, overrides, setOverride
         bucketKey,
         initialValues,
         currentValues,
-        blendshapes:selectDemoBlendshapes(label, bucketKey, 5),
+        requestIds,
+        blendshapes:[],
+        explanationStatus:requestIds.length ? 'preparing' : 'failed',
         editable:Boolean(canEdit && chartData2.editableMask[bucketIdx]),
       });
     });
@@ -2344,6 +2360,7 @@ function App() {
     const activeSessionId = loginResult.session.session_id;
     sessionLockedRef.current = false;
     participantSessionToken = loginResult.token;
+    participantOutboxSessionId = activeSessionId;
     adminSessionToken = '';
     setSessionId(activeSessionId);
     sessionRef.current = activeSessionId;
@@ -2672,7 +2689,7 @@ function App() {
           activeElapsedBeforePauseRef.current +
           Math.max(0, now - (activeRunStartedAtRef.current ?? now))
         );
-        const row = { predicted_at: ts, active_elapsed_ms: activeElapsedMs };
+        const row = { request_id: requestId, predicted_at: ts, active_elapsed_ms: activeElapsedMs };
         row.segment_id = activeSegmentRef.current;
         row.pause_and_reflect_number = activeSegmentRef.current;
         row.segment_start_ts = segmentStartedAtWallClockRef.current;
@@ -3064,10 +3081,7 @@ function App() {
     let cancelled = false;
     (async () => {
       try {
-        const [rows, savedEditCount] = await Promise.all([
-          getManualOverrides(sessionId, activeCohort?.id || null),
-          getManualOverrideCount(sessionId, activeCohort?.id || null, userId),
-        ]);
+        const { rows, count: savedEditCount } = await getManualOverrideState(sessionId);
         if (cancelled || !Array.isArray(rows)) return;
         const next = {};
         for (const row of rows) {

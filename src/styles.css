@@ -663,13 +663,41 @@
     display: flex;
     align-items: center;
     min-width: 0;
-    gap: 0.4rem;
-    padding: 0.38rem 0.48rem;
+    gap: 0.15rem;
+    padding: 0.22rem 0.28rem;
     border: 1px solid rgba(71, 85, 105, 0.58);
     border-radius: 6px;
     background: rgba(15, 23, 42, 0.58);
     color: #e2e8f0;
     font-size: 0.7rem;
+    transition: border-color 140ms ease, background 140ms ease, box-shadow 140ms ease;
+  }
+  .blendshape-list-item.is-selected {
+    border-color: rgba(251, 191, 36, 0.72);
+    background: rgba(251, 191, 36, 0.1);
+    box-shadow: inset 0 0 0 1px rgba(251, 191, 36, 0.12);
+  }
+  .blendshape-feature-toggle {
+    display: flex;
+    align-items: center;
+    flex: 1;
+    min-width: 0;
+    gap: 0.4rem;
+    padding: 0.16rem 0.2rem;
+    border: 0;
+    border-radius: 5px;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+  }
+  .blendshape-feature-toggle:hover {
+    background: rgba(148, 163, 184, 0.08);
+  }
+  .blendshape-feature-toggle:focus-visible {
+    outline: 2px solid #fbbf24;
+    outline-offset: 1px;
   }
   .blendshape-list-rank {
     display: grid;
@@ -684,11 +712,15 @@
     font-size: 0.62rem;
     font-weight: 700;
   }
+  .blendshape-list-item.is-selected .blendshape-list-rank {
+    background: #fbbf24;
+    color: #111827;
+  }
   .blendshape-name-help {
     display: flex;
     align-items: center;
     gap: 0.3rem;
-    flex: 1;
+    flex: 0 0 auto;
     min-width: 0;
   }
   .blendshape-name-label { flex: 1; min-width: 0; }

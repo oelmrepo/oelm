@@ -1,7 +1,7 @@
 import React, { useId, useState } from 'react';
 import { describeBlendshape } from './blendshapeDescriptions.js?v=blendshape-help-1';
 
-export function BlendshapeName({ name, label }) {
+export function BlendshapeName({ name, label, showLabel = true }) {
   const id = useId();
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
@@ -13,7 +13,7 @@ export function BlendshapeName({ name, label }) {
     className: 'blendshape-name-help',
     onMouseLeave: () => setHovered(false),
   },
-    e('span', { className: 'blendshape-name-label' }, label),
+    showLabel ? e('span', { className: 'blendshape-name-label' }, label) : null,
     e('button', {
       className: 'blendshape-info-button',
       type: 'button',

@@ -2,7 +2,8 @@
 
 Markers identify representative moving surface vertices on the bundled Face Cap
 model. They are not anatomical landmarks or a measurement of feature importance.
-The existing `selectDemoBlendshapes` function still chooses illustrative movements.
+The application now receives ranked movements from the asynchronous TreeSHAP
+worker; marker placement only controls where a user-selected movement is labelled.
 
 ## Placement
 

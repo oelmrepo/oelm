@@ -27,6 +27,15 @@ instructor class lock, disables future participant logins, and installs
 database triggers that reject late, in-flight, or queued writes from locked
 sessions. Deploy the updated Edge Function only after this migration succeeds.
 
+Run `docs/supabase-feature-explanations.sql` after the prediction-reliability
+migration. It creates the private durable queue, four per-emotion explanation
+records for each new prediction, and the trigger that enqueues work after the
+prediction row commits. The queue and explanation table are not granted to the
+browser roles.
+
+Run `docs/supabase-participant-dashboard.sql` before deploying the updated Edge
+Function. It installs the service-only transaction for saving manual edits.
+
 ## 2. Configure the administrator Edge Function
 
 Deploy `supabase/functions/oelm-admin/index.ts` as the `oelm-admin` function with
@@ -80,6 +89,10 @@ design; never return a secret or service-role key from `public_config`.
 8. Confirm `emotion_predictions.request_id` is populated and unique, then
    briefly test an offline/online transition and confirm the queued row is
    eventually marked `recovered`.
+9. Start the separate `Dockerfile.worker` service with `SUPABASE_DB_URL`, create
+   a prediction, and confirm four `prediction_explanations` rows become `ready`.
+10. Click a five-minute graph bar and confirm the top-five facial movements load
+    without delaying or changing the `/predict-binary` response.
 
 Participant isolation is a separate database change. Until owner-based RLS is
 installed on sessions and child tables, do not assume one participant is unable
