@@ -8,6 +8,7 @@ import {
   UNCERTAINTY_COLOR_STEPS,
   addEntropyUncertainty,
   binaryEntropy,
+  isUncertainPrediction,
   uncertaintyBarColor,
   uncertaintyQuartile,
 } from '../src/uncertainty.mjs';
@@ -58,6 +59,14 @@ test('prediction enrichment marks only the highest entropy quartile as uncertain
   assert.equal(result.uncertaintyQuartile, HIGHEST_UNCERTAINTY_QUARTILE);
   assert.equal(result.uncertain, true);
   assert.ok(Math.abs(result.certainty + result.uncertainty - 1) < 1e-12);
+});
+
+test('probabilities restored from storage produce the same uncertainty as live probabilities', () => {
+  assert.equal(isUncertainPrediction('Engagement', { 0: 0.4, 1: 0.6 }), true);
+  assert.equal(isUncertainPrediction('Engagement', { 0: 0, 1: 1 }), false);
+  assert.equal(isUncertainPrediction('Engagement', { 0: 0, 1: 0 }), null);
+  assert.equal(isUncertainPrediction('Engagement', { 0: null, 1: 1 }), null);
+  assert.equal(isUncertainPrediction('Engagement', undefined), null);
 });
 
 test('bar colour uses four emotion-specific quartile shades from the same colour family', () => {

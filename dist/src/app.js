@@ -2,8 +2,12 @@ import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { createRoot } from 'react-dom/client';
 import { FaceLandmarker, FilesetResolver, DrawingUtils } from '@mediapipe/tasks-vision';
 import { FEATURE_ORDER } from './data/featureOrder.js?v=xgb260-static-seed1729-v1';
-import { addEntropyUncertainty, uncertaintyBarColor } from './uncertainty.mjs?v=uncertainty-6';
+import { isUncertainPrediction, uncertaintyBarColor } from './uncertainty.mjs?v=feedback-modes-1';
+import { BlendshapeFace, readableBlendshapeName } from './blendshapeAnimation.js?v=feature-toggle-1';
+import { BlendshapeName } from './blendshapeName.js?v=feature-toggle-1';
 import { aggregateStaticWindow } from './data/featureAggregation.js?v=xgb260-static-seed1729-v1';
+import { aggregateFeatureExplanations, explanationDisplayState } from './featureImportance.js?v=tree-shap-1';
+import { FEEDBACK_MODE_LABELS, feedbackModeLabel, normalizeFeedbackMode, showsFeatureImportance, showsUncertainty } from './feedbackModes.mjs?v=feedback-modes-1';
 
 const API_REQUEST_TIMEOUT_MS = 5_000;
 const API_RETRY_DELAY_MS = 250;
@@ -125,7 +129,7 @@ const SHOW_WEBCAM_PANEL = false;
 const SHOW_DEBUG_PANEL = false;
 let adminSessionToken = '';
 let participantSessionToken = '';
-const MANUAL_OVERRIDE_TABLE = 'manual_overrides';
+let participantOutboxSessionId = '';
 const PAUSE_REFLECTION_AOI_TABLE = 'pause_reflection_aoi';
 const MANUAL_OVERRIDE_CHANGE_THRESHOLD_PERCENT = 20;
 const LABEL_SPLIT_MIN_BUCKET_MS = 1 * 1000;
@@ -565,7 +569,7 @@ async function classifyWindow(aggregatedFeatures) {
       console.warn('[API] Rejected non-binary prediction from', url);
       return null;
     }
-    return addEntropyUncertainty(payload, LABEL_COLS);
+    return payload;
   } catch (err) {
     console.error('[API] classify error:', err);
     return null;
@@ -575,39 +579,6 @@ async function classifyWindow(aggregatedFeatures) {
 // ===============================================================
 // SUPABASE HELPERS
 // ===============================================================
-async function sbRequest(table, method, body, params, options = {}) {
-  if (!SUPABASE_URL || !SUPABASE_KEY) return null;
-  let url = `${SUPABASE_URL}/rest/v1/${table}`;
-  if (params) url += '?' + new URLSearchParams(params).toString();
-  const extraHeaders = options.headers || {};
-  const preferHeader = options.prefer
-    ? `${options.prefer},return=representation`
-    : 'return=representation';
-  const requestFetch = method === 'GET' || options.retry ? fetchWithRetry : fetchWithTimeout;
-  const res = await requestFetch(url, {
-    method,
-    headers: {
-      'Content-Type': 'application/json',
-      'apikey': SUPABASE_KEY,
-      'Authorization': `Bearer ${SUPABASE_KEY}`,
-      'Prefer': preferHeader,
-      ...extraHeaders,
-    },
-    body: body ? JSON.stringify(body) : undefined,
-  });
-  if (!res.ok) {
-    const t = await res.text();
-    const error = new Error(`Supabase ${res.status}: ${t.slice(0, 200)}`);
-    error.status = res.status;
-    error.terminal = res.status === 423 || /SESSION_LOCKED|session is locked/i.test(t);
-    throw error;
-  }
-  if (res.status === 204) return null;
-  const contentType = res.headers.get('content-type') || '';
-  if (!contentType.includes('application/json')) return null;
-  return res.json();
-}
-
 const RELIABILITY_DB_NAME = 'oelm-reliability';
 const RELIABILITY_STORE_NAME = 'request-outbox';
 const RELIABILITY_DB_VERSION = 1;
@@ -695,13 +666,22 @@ function deliveryEventItem({ requestId, sessionId, userId, cohortId, pauseNumber
 async function deliverOutboxItem(item) {
   const nextAttempt = Number(item.attempts || 0) + 1;
   const payload = { ...item.payload };
+  if (!participantSessionToken || payload.session_id !== participantOutboxSessionId) {
+    throw new Error('Sign in to this participant session to send its queued data.');
+  }
   if (item.kind === 'prediction') {
     payload.delivery_status = nextAttempt === 1 ? 'saved' : 'recovered';
     payload.delivery_attempts = nextAttempt;
+    const result = await participantRequest('save_prediction', { prediction: payload });
+    if (result?.saved !== true || result.request_id !== item.request_id) {
+      throw new Error('The server did not confirm the prediction save.');
+    }
+    return { nextAttempt, payload };
   }
-  await sbRequest(item.table, 'POST', payload, item.params || null, {
-    prefer: item.prefer || undefined,
-  });
+  const action = { pause_aoi: 'save_pause_aoi', delivery_event: 'save_delivery_event' }[item.kind];
+  if (!action) throw new Error('Unknown queued data type.');
+  const result = await participantRequest(action, { payload });
+  if (result?.saved !== true) throw new Error('The server did not confirm the save.');
   return { nextAttempt, payload };
 }
 
@@ -712,6 +692,7 @@ async function flushReliabilityOutbox() {
     const now = Date.now();
     for (const item of items) {
       if (Number(item.next_attempt_at || 0) > now) continue;
+      if (!participantSessionToken || item.payload.session_id !== participantOutboxSessionId) continue;
       try {
         const delivered = await deliverOutboxItem(item);
         await outboxDelete(item.outbox_id);
@@ -790,14 +771,6 @@ function queueDeliveryEvent(details) {
 window.addEventListener('online', () => { void flushReliabilityOutbox(); });
 window.setInterval(() => { void flushReliabilityOutbox(); }, 5_000);
 
-async function validateCohortAccessCode(accessCode) {
-  const rows = await sbRequest('rpc/validate_cohort_access_code', 'POST', {
-    p_access_code: accessCode,
-  }, null, { retry: true });
-  const row = Array.isArray(rows) ? rows[0] : rows;
-  return row?.cohort_id ? normalizeCohortRow(row) : null;
-}
-
 async function adminRequest(action, payload = {}, token = adminSessionToken) {
   if (!ADMIN_API_URL || !SUPABASE_KEY) throw new Error('Administrator API is not configured.');
   const requestFetch = ['participant_login', 'list_cohorts', 'overview'].includes(action)
@@ -823,7 +796,8 @@ async function participantRequest(action, payload = {}, token = participantSessi
   }
   // Participant writes carry an idempotent batch ID, so one bounded retry is
   // safe if the response is lost or the service is temporarily unavailable.
-  const res = await fetchWithRetry(ADMIN_API_URL, {
+  const requestFetch = ['save_log', 'save_manual_override'].includes(action) ? fetchWithTimeout : fetchWithRetry;
+  const res = await requestFetch(ADMIN_API_URL, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -858,7 +832,9 @@ function restorePredictionHistory(rows) {
     const segmentId = Number(stored?.segment_id || stored?.pause_and_reflect_number || 1);
     const predictedAt = stored?.predicted_at || new Date().toISOString();
     const row = {
+      request_id: stored?.request_id || null,
       predicted_at: predictedAt,
+      probabilities: stored?.probabilities || {},
       active_elapsed_ms: Number(stored?.active_elapsed_ms) || ((index + 1) * WINDOW_SECONDS * 1000),
       segment_id: segmentId,
       pause_and_reflect_number: segmentId,
@@ -870,6 +846,14 @@ function restorePredictionHistory(rows) {
     }
     return row;
   }).filter(row => LABEL_COLS.some(label => row[label] === 0 || row[label] === 1));
+}
+
+async function loadFeatureExplanations(emotion, requestIds) {
+  if (!participantSessionToken) throw new Error('Participant session is unavailable.');
+  return participantRequest('feature_explanations', {
+    emotion,
+    request_ids: requestIds,
+  });
 }
 
 async function saveRawBlendshapeBatch(values, startedAt, endedAt, batchId, token = participantSessionToken) {
@@ -891,26 +875,11 @@ function normalizeCohortRow(row) {
     access_code: row.access_code,
     created_at: row.created_at,
     activity_type: row.activity_type,
+    feedback_mode: normalizeFeedbackMode(row.feedback_mode),
     type: row.activity_type,
     description: row.task_description || '',
     active: row.active !== false,
   };
-}
-
-async function createSession(label = '', cohortId = '', userId = '', activityType = '') {
-  const sessionUuid = (typeof crypto !== 'undefined' && crypto.randomUUID) ? crypto.randomUUID() : null;
-  const payload = {
-    label,
-    participant_id: userId,
-    cohort_id: cohortId,
-    activity_type: activityType,
-  };
-  if (sessionUuid) {
-    payload.session_id = sessionUuid;
-  }
-
-  const data = await sbRequest('sessions', 'POST', payload);
-  return data?.[0]?.session_id ?? data?.[0]?.id ?? null;
 }
 
 async function insertPrediction(
@@ -1009,9 +978,6 @@ async function saveManualOverride(
     : 0;
 
   const overrideAt = new Date().toISOString();
-  const pauseFilter = (pauseAndReflectNumber === null || pauseAndReflectNumber === undefined)
-    ? 'is.null'
-    : `eq.${pauseAndReflectNumber}`;
 
   const nextPayload = {
     session_id:          sessionUuid,
@@ -1030,53 +996,11 @@ async function saveManualOverride(
     status:              true,
   };
 
-  // Deactivate previously active row(s) for the same bucket/label/session (+ pause bucket).
-  await sbRequest(MANUAL_OVERRIDE_TABLE, 'PATCH', {
-    status: false,
-  }, {
-    session_id: `eq.${sessionUuid}`,
-    cohort_id: `eq.${cohortId}`,
-    participant_id: userId ? `eq.${userId}` : 'is.null',
-    bucket_label: `eq.${bucketLabel}`,
-    label_col: `eq.${labelCol}`,
-    pause_and_reflect_number: pauseFilter,
-    status: 'eq.true',
-  });
-
-  try {
-    return await sbRequest(MANUAL_OVERRIDE_TABLE, 'POST', nextPayload);
-  } catch (err) {
-    const msg = String(err || '');
-    if (!msg.includes('23505') && !/duplicate/i.test(msg)) throw err;
-
-    throw new Error(
-      'Manual override history is blocked by an old Supabase unique constraint. Run docs/supabase-manual-overrides-history.sql, then try saving again.',
-    );
-  }
+  return participantRequest('save_manual_override', { payload: nextPayload });
 }
 
-async function clearManualOverride(sessionUuid, cohortId, bucketLabel, labelCol) {
-  if (!sessionUuid) return null;
-  return sbRequest(MANUAL_OVERRIDE_TABLE, 'PATCH', {
-    status: false,
-  }, {
-    session_id: `eq.${sessionUuid}`,
-    cohort_id: `eq.${cohortId}`,
-    bucket_label: `eq.${bucketLabel}`,
-    label_col: `eq.${labelCol}`,
-    status: 'eq.true',
-  });
-}
-
-async function getManualOverrides(sessionUuid, cohortId) {
-  if (!sessionUuid) return [];
-  return sbRequest(MANUAL_OVERRIDE_TABLE, 'GET', null, {
-    select: 'bucket_label,label_col,level_percentages',
-    session_id: `eq.${sessionUuid}`,
-    cohort_id: `eq.${cohortId}`,
-    status: 'eq.true',
-    order: 'overridden_at.desc',
-  });
+async function getManualOverrideState(sessionUuid) {
+  return participantRequest('manual_overrides', { session_id: sessionUuid });
 }
 
 async function fetchCohorts() {
@@ -1091,20 +1015,6 @@ async function createCohortCredential(group) {
 
 async function lockCohortSessions(cohortId) {
   return adminRequest('lock_cohort', { cohort_id: cohortId });
-}
-
-async function getManualOverrideCount(sessionUuid, cohortId, userId) {
-  if (!sessionUuid) return 0;
-  const filters = {
-    select: 'overridden_at',
-    session_id: `eq.${sessionUuid}`,
-    cohort_id: `eq.${cohortId}`,
-    order: 'overridden_at.desc',
-    limit: '10000',
-  };
-  filters.participant_id = userId ? `eq.${userId}` : 'is.null';
-  const rows = await sbRequest(MANUAL_OVERRIDE_TABLE, 'GET', null, filters) || [];
-  return Array.isArray(rows) ? rows.length : 0;
 }
 
 async function fetchAdminSessionOverview() {
@@ -1144,6 +1054,7 @@ async function fetchAdminSessionOverview() {
       created_at: row.created_at || null,
       cohort_id: row.cohort_id || 'unassigned',
       activity_type: row.activity_type || '',
+      feedback_mode: row.feedback_mode,
       participant_id: row.participant_id || '',
       status: row.status || 'active',
       locked_at: row.locked_at || null,
@@ -1162,6 +1073,7 @@ async function fetchAdminSessionOverview() {
         created_at: row.predicted_at || null,
         cohort_id: row.cohort_id || 'unassigned',
         activity_type: row.activity_type || '',
+        feedback_mode: row.feedback_mode,
         participant_id: row.participant_id || '',
       };
     }
@@ -1187,6 +1099,7 @@ async function fetchAdminSessionOverview() {
         created_at: row.overridden_at || null,
         cohort_id: row.cohort_id || 'unassigned',
         activity_type: '',
+        feedback_mode: row.feedback_mode,
         participant_id: row.participant_id || '',
       };
     }
@@ -1295,11 +1208,11 @@ async function logEvent(sessionId, cohortId, eventName, eventData = {}, userId =
       cohort_id: cohortId ?? null,
       participant_id: userId ?? eventData?.participant_id ?? null,
       event_name: eventName,
-      event_data: {},
+      event_data: eventName === 'feature_importance_opened' ? eventData : {},
       vlearn_url: vlearn_url ?? learning_url ?? null,
       created_at: now,
     };
-    return await sbRequest('logs', 'POST', modernPayload);
+    return await participantRequest('save_log', { payload: modernPayload });
   } catch (e) {
     console.warn('[logEvent]', eventName, e);
   }
@@ -1494,16 +1407,16 @@ function OverallSplitChart({ history }) {
   return React.createElement('div', { ref:divRef, style:{width:'100%'} });
 }
 
-function bucketLevelPercentages(history, label, bucketMinutes = 5, editableSegmentId = null) {
+function bucketLevelPercentages(history, label, bucketMinutes = 5, editableSegmentId = null, showUncertainty = false) {
   const ms = bucketMinutes * 60 * 1000;
   const rawRows = (history || [])
     .map(r => ({
+      requestId: r.request_id || null,
       activeElapsedMs: Number.isFinite(r.active_elapsed_ms) ? r.active_elapsed_ms : null,
       ts: new Date(r.predicted_at).getTime(),
       segmentStartTs: Number.isFinite(r.segment_start_ts) ? r.segment_start_ts : null,
       level: r[label],
-      certainty: Number(r.certainty?.[label]),
-      uncertain: r.uncertain?.[label],
+      uncertain: showUncertainty ? isUncertainPrediction(label, r.probabilities?.[label]) : null,
       segmentId: Number.isFinite(r.segment_id) ? r.segment_id : 1,
     }))
     .filter(r => r.level !== undefined && r.level !== null && !isNaN(r.ts));
@@ -1518,7 +1431,7 @@ function bucketLevelPercentages(history, label, bucketMinutes = 5, editableSegme
       uncertainCounts: [],
       predictionCounts: [],
       uncertainRates: [],
-      averageCertainties: [],
+      bucketRequestIds: [],
     };
   }
 
@@ -1538,6 +1451,7 @@ function bucketLevelPercentages(history, label, bucketMinutes = 5, editableSegme
   const editableMask = [];
   const bucketDurationMs = [];
   const visibleMask = [];
+  const bucketRequestIds = [];
   const counts = [];
   const uncertaintyStats = [];
 
@@ -1564,8 +1478,9 @@ function bucketLevelPercentages(history, label, bucketMinutes = 5, editableSegme
     );
     const localUncertaintyStats = Array.from(
       { length: localBucketCount },
-      () => ({ uncertain: 0, predictions: 0, certaintyTotal: 0 }),
+      () => ({ uncertain: 0, predictions: 0 }),
     );
+    const localRequestIds = Array.from({ length: localBucketCount }, () => []);
     for (const r of segmentRows) {
       if (r.level < 0 || r.level >= LEVEL_COUNT) continue;
       let idx = localBucketCount - 1;
@@ -1577,11 +1492,11 @@ function bucketLevelPercentages(history, label, bucketMinutes = 5, editableSegme
       }
       if (r.ts === dedupedBoundaries[localBucketCount]) idx = localBucketCount - 1;
       localCounts[idx][r.level] += 1;
-      if (Number.isFinite(r.certainty) && typeof r.uncertain === 'boolean') {
+      if (typeof r.uncertain === 'boolean') {
         localUncertaintyStats[idx].predictions += 1;
-        localUncertaintyStats[idx].certaintyTotal += r.certainty;
         if (r.uncertain) localUncertaintyStats[idx].uncertain += 1;
       }
+      if (r.requestId) localRequestIds[idx].push(r.requestId);
     }
 
     for (let i = 0; i < localBucketCount; i++) {
@@ -1595,6 +1510,7 @@ function bucketLevelPercentages(history, label, bucketMinutes = 5, editableSegme
       visibleMask.push(durationMs >= LABEL_SPLIT_MIN_BUCKET_MS);
       counts.push(localCounts[i]);
       uncertaintyStats.push(localUncertaintyStats[i]);
+      bucketRequestIds.push([...new Set(localRequestIds[i])]);
     }
   });
 
@@ -1608,9 +1524,6 @@ function bucketLevelPercentages(history, label, bucketMinutes = 5, editableSegme
   const uncertainRates = uncertaintyStats.map(stat => (
     stat.predictions ? stat.uncertain / stat.predictions : null
   ));
-  const averageCertainties = uncertaintyStats.map(stat => (
-    stat.predictions ? stat.certaintyTotal / stat.predictions : null
-  ));
   return {
     labels,
     percentagesPerLevel,
@@ -1621,14 +1534,14 @@ function bucketLevelPercentages(history, label, bucketMinutes = 5, editableSegme
     uncertainCounts,
     predictionCounts,
     uncertainRates,
-    averageCertainties,
+    bucketRequestIds,
   };
 }
 
 // ===============================================================
 // BAR EDIT PANEL - shown on bar click
 // ===============================================================
-function BarEditPanel({ label, bucketLabel, bucketKey, initialValues, currentValues, onSave, onClose, sessionId, cohortId, pauseAndReflectNumber, requireTextJustification, userId }) {
+function BarEditPanel({ label, bucketLabel, bucketKey, initialValues, currentValues, onSave, onClose, sessionId, cohortId, pauseAndReflectNumber, requireTextJustification, userId, embedded = false, showClose = true }) {
   // initialValues: one percentage per binary level, summing to 100.
   const getStartValues = () => {
     if (Array.isArray(currentValues) && currentValues.length === LEVEL_COUNT) return [...currentValues];
@@ -1731,10 +1644,10 @@ function BarEditPanel({ label, bucketLabel, bucketKey, initialValues, currentVal
 
 
   const e = React.createElement;
-  return e('div', { className:'bar-edit-overlay' },
+  return e('div', { className:`bar-edit-overlay${embedded ? ' embedded' : ''}` },
     e('h4', null,
       `Edit - ${label} - ${bucketLabel}`,
-      e('button', { onClick: onClose, title:'Close' }, 'x')
+      showClose ? e('button', { onClick: onClose, title:'Close' }, 'x') : null
     ),
     e('div', { className:'edit-level-row', style:{ marginBottom:'0.6rem', paddingBottom:'0.4rem', borderBottom:'1px solid #2d3350' } },
       e('div', { style:{ width:'16px' } }),
@@ -1817,17 +1730,190 @@ function BarEditPanel({ label, bucketLabel, bucketKey, initialValues, currentVal
   );
 }
 
+function IntervalExplanationPanel({ selection, onClose, onSave, sessionId, cohortId, pauseAndReflectNumber, requireTextJustification, userId }) {
+  const [selectedMovements, setSelectedMovements] = useState([]);
+  const selectionIdentity = selection
+    ? `${selection.label}:${selection.bucketKey || selection.bucketLabel}`
+    : '';
+
+  useEffect(() => {
+    const handleKeyDown = event => {
+      if (event.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [onClose]);
+
+  useEffect(() => {
+    setSelectedMovements([]);
+  }, [selectionIdentity]);
+
+  if (!selection) return null;
+
+  const e = React.createElement;
+  const blendshapes = selection.blendshapes || [];
+  const explanationStatus = selection.explanationStatus || 'preparing';
+  const explanationReady = explanationStatus === 'ready';
+  const selectedMovementSet = new Set(selectedMovements);
+  const hasSelectedMovements = selectedMovements.length > 0;
+  const animatedBlendshapes = hasSelectedMovements
+    ? blendshapes.filter(blendshape => selectedMovementSet.has(blendshape))
+    : blendshapes;
+  const markerRanks = animatedBlendshapes.map(blendshape => blendshapes.indexOf(blendshape) + 1);
+  const toggleMovement = blendshape => {
+    setSelectedMovements(current => current.includes(blendshape)
+      ? current.filter(name => name !== blendshape)
+      : [...current, blendshape]);
+  };
+  return e('div', {
+    className:'blendshape-modal-backdrop',
+    onMouseDown: event => {
+      if (event.target === event.currentTarget) onClose();
+    },
+  },
+    e('div', {
+      className:`blendshape-modal${selection.editable ? ' with-editor' : ''}`,
+      role:'dialog',
+      'aria-modal':'true',
+      'aria-labelledby':'blendshape-modal-title',
+    },
+      e('button', {
+        className:'blendshape-modal-close',
+        type:'button',
+        onClick:onClose,
+        'aria-label':'Close facial cue',
+      }, '\u00d7'),
+      e('div', { className:'blendshape-modal-grid' },
+        e('section', { className:'blendshape-preview-panel' },
+          e('h3', { id:'blendshape-modal-title' }, 'My most important facial movements for this AI prediction'),
+          e('div', { className:'blendshape-prediction-context' }, `${selection.label} - ${selection.bucketLabel}`),
+          e(BlendshapeFace, {
+            blendshapes:explanationReady ? animatedBlendshapes : [],
+            showMarkers:hasSelectedMovements,
+            markerRanks,
+          }),
+          explanationReady ? e('div', { className:'blendshape-list', role:'list', 'aria-label':'Facial movements associated with this prediction' },
+            blendshapes.map((blendshape, index) => {
+              const label = readableBlendshapeName(blendshape);
+              const isSelected = selectedMovementSet.has(blendshape);
+              return e('div', {
+                className:`blendshape-list-item${isSelected ? ' is-selected' : ''}`,
+                role:'listitem',
+                key:blendshape,
+              },
+              e('button', {
+                className:'blendshape-feature-toggle',
+                type:'button',
+                'aria-pressed':isSelected,
+                'aria-label':`${isSelected ? 'Stop focusing' : 'Focus on'} ${label}`,
+                onClick:() => toggleMovement(blendshape),
+              },
+                e('span', { className:'blendshape-list-rank', 'aria-hidden':'true' }, String(index + 1)),
+                e('span', { className:'blendshape-name-label' }, label),
+              ),
+              e(BlendshapeName, { name:blendshape, label, showLabel:false }),
+            );}),
+          ) : null,
+          e('div', { className:'blendshape-demo-note' },
+            explanationStatus === 'preparing'
+              ? 'The AI explanation is being prepared. This view will update automatically.'
+              : explanationStatus === 'failed'
+                ? 'The facial-movement explanation is not available for this interval.'
+                : hasSelectedMovements
+              ? `${selectedMovements.length} facial movement${selectedMovements.length === 1 ? '' : 's'} selected. Select again to remove.`
+              : 'The AI relied most on these facial movements when estimating your emotional state. Select one or more to focus the animation.'),
+        ),
+        selection.editable
+          ? e('div', { className:'blendshape-edit-column' },
+              e(BarEditPanel, {
+                embedded:true,
+                showClose:false,
+                label:selection.label,
+                bucketLabel:selection.bucketLabel,
+                bucketKey:selection.bucketKey,
+                initialValues:selection.initialValues,
+                currentValues:selection.currentValues,
+                sessionId,
+                cohortId,
+                pauseAndReflectNumber,
+                requireTextJustification,
+                userId,
+                onSave,
+                onClose,
+              }),
+            )
+          : null,
+      ),
+    ),
+  );
+}
+
 // ===============================================================
-// LabelSplitCharts - with bar click -> edit overlay
+// LabelSplitCharts - with bar click -> facial cue and optional edit panel
 // ===============================================================
-function LabelSplitCharts({ history, sessionId, cohortId, overrides, setOverrides, editableSegmentId, pauseAndReflectNumber, canEdit, requireTextJustification, userId, onManualEditSaved }) {
+function LabelSplitCharts({ history, sessionId, cohortId, overrides, setOverrides, editableSegmentId, pauseAndReflectNumber, canEdit, requireTextJustification, feedbackMode, userId, onManualEditSaved }) {
   const chartRefs    = useRef([]);
-  // editState: { labelIdx, bucketIdx, bucketLabel, initialValues }
-  const [editState, setEditState] = useState(null);
+  const [selectedInterval, setSelectedInterval] = useState(null);
+  const showUncertainty = showsUncertainty(feedbackMode);
+  const showFeatureImportance = showsFeatureImportance(feedbackMode);
+  const closeInterval = useCallback(() => setSelectedInterval(null), []);
+
+  useEffect(() => {
+    if (!showFeatureImportance || selectedInterval?.explanationStatus !== 'preparing') return undefined;
+    const requestIds = selectedInterval.requestIds || [];
+    if (!requestIds.length) {
+      setSelectedInterval(current => current ? { ...current, explanationStatus:'failed' } : current);
+      return undefined;
+    }
+
+    let cancelled = false;
+    let refreshTimer = null;
+    let attempts = 0;
+    const selectionKey = `${selectedInterval.label}:${selectedInterval.bucketKey}`;
+    const refresh = async () => {
+      attempts += 1;
+      try {
+        const response = await loadFeatureExplanations(selectedInterval.label, requestIds);
+        if (cancelled) return;
+        const rows = response?.explanations || [];
+        const derivedStatus = explanationDisplayState(rows, response?.expected_count ?? requestIds.length);
+        const ranked = aggregateFeatureExplanations(rows, 5);
+        const status = derivedStatus === 'preparing' && attempts >= 40
+          ? (ranked.length ? 'ready' : 'failed')
+          : derivedStatus;
+        setSelectedInterval(current => {
+          if (!current || `${current.label}:${current.bucketKey}` !== selectionKey) return current;
+          return {
+            ...current,
+            explanationStatus:status,
+            blendshapes:ranked.map(item => item.blendshape),
+            explanationCoverage:rows.filter(row => row?.status === 'ready').length,
+          };
+        });
+        if (status === 'preparing') refreshTimer = window.setTimeout(refresh, 3000);
+      } catch (error) {
+        if (cancelled) return;
+        if (attempts < 40 && (!error.status || error.status === 429 || error.status >= 500)) {
+          refreshTimer = window.setTimeout(refresh, 3000);
+          return;
+        }
+        console.error('[Feature importance] Could not load explanations:', error);
+        setSelectedInterval(current => {
+          if (!current || `${current.label}:${current.bucketKey}` !== selectionKey) return current;
+          return { ...current, explanationStatus:'failed' };
+        });
+      }
+    };
+    refresh();
+    return () => {
+      cancelled = true;
+      if (refreshTimer !== null) window.clearTimeout(refreshTimer);
+    };
+  }, [showFeatureImportance, selectedInterval?.label, selectedInterval?.bucketKey, selectedInterval?.explanationStatus]);
 
   // Build chart data for label at idx
   function getChartData(label) {
-    const base = bucketLevelPercentages(history, label, 5, editableSegmentId);
+    const base = bucketLevelPercentages(history, label, 5, editableSegmentId, showUncertainty);
     // Apply any manual overrides
     const ppl = base.percentagesPerLevel.map(arr => [...arr]);
     base.bucketKeys.forEach((bucketKey, bi) => {
@@ -1836,22 +1922,15 @@ function LabelSplitCharts({ history, sessionId, cohortId, overrides, setOverride
         for (let li = 0; li < LEVEL_COUNT; li++) ppl[li][bi] = overrides[key][li];
       }
     });
-    return { ...base, percentagesPerLevel: ppl };
+    return { ...base, percentagesPerLevel: ppl, originalPercentages: base.percentagesPerLevel };
   }
 
   function renderChart(label, idx, chartData) {
     const div = chartRefs.current[idx];
     if (!div) return;
     const {
-      labels,
-      percentagesPerLevel,
-      editableMask,
-      bucketDurationMs,
-      visibleMask,
-      uncertainCounts,
-      predictionCounts,
-      uncertainRates,
-      averageCertainties,
+      labels, percentagesPerLevel, originalPercentages, bucketKeys, bucketRequestIds,
+      editableMask, bucketDurationMs, visibleMask, uncertainCounts, predictionCounts, uncertainRates,
     } = chartData;
     if (!labels.length) { Plotly.purge?.(div); return; }
 
@@ -1890,23 +1969,13 @@ function LabelSplitCharts({ history, sessionId, cohortId, overrides, setOverride
       x: xPositions,
       y: labels.map((lbl, bi) => (visibleMask?.[bi] ? percentagesPerLevel[li][bi] : null)),
       width: normalizedWidths.map(w => w * 0.92),
-      customdata: labels.map((bucketLabel, bi) => [
-        bucketLabel,
-        uncertainCounts[bi],
-        predictionCounts[bi],
-        uncertainRates[bi] === null ? null : uncertainRates[bi] * 100,
-        averageCertainties[bi] === null ? null : averageCertainties[bi] * 100,
-      ]),
+      customdata: labels.map((bucketLabel, bi) => [bucketLabel, uncertainCounts[bi], predictionCounts[bi]]),
       name: lvl, type: 'bar',
       marker: {
-        color: labels.map((lbl, bi) => uncertaintyBarColor(
-          LEVEL_UNCERTAIN_COLORS[li],
-          LEVEL_COLORS[li],
-          label,
-          visibleMask?.[bi] ? uncertainRates[bi] : null,
-        )),
-        line: { color: 'rgba(226,232,240,0.28)', width: 0.7 },
-        opacity: 1,
+        color: showUncertainty
+          ? uncertainRates.map(rate => uncertaintyBarColor(LEVEL_UNCERTAIN_COLORS[li], LEVEL_COLORS[li], label, rate))
+          : LEVEL_COLORS[li],
+        line: showUncertainty ? { color: 'rgba(226,232,240,0.28)', width: 0.7 } : { width: 0 },
       },
       text: labels.map((_, bi) => {
         const pct = percentagesPerLevel[li][bi];
@@ -1916,12 +1985,15 @@ function LabelSplitCharts({ history, sessionId, cohortId, overrides, setOverride
       insidetextanchor: 'middle',
       textangle: 0,
       constraintext: 'inside',
-      textfont: { color: '#f8fafc', size: 11 },
-      hovertemplate:
-        `<b>${label} - ${lvl}</b><br>`
-        + `%{customdata[0]}: %{y:.0f}%<br>`
-        + `<b>%{customdata[1]} of %{customdata[2]} predictions were uncertain</b>`
-        + `<extra></extra>`,
+      textfont: { color: showUncertainty ? '#f8fafc' : '#0b1220', size: 11 },
+      hovertemplate: labels.map((_, bi) => {
+        const distribution = `<b>${label} - ${lvl}</b><br>%{customdata[0]}: %{y:.0f}%`;
+        if (!showUncertainty) return `${distribution}<extra></extra>`;
+        const uncertainty = predictionCounts[bi]
+          ? '<b>%{customdata[1]} of %{customdata[2]} predictions were uncertain</b>'
+          : 'Uncertainty unavailable';
+        return `${distribution}<br>${uncertainty}<extra></extra>`;
+      }),
     }));
 
     Plotly.react(div, traces, {
@@ -1940,7 +2012,8 @@ function LabelSplitCharts({ history, sessionId, cohortId, overrides, setOverride
       },
       yaxis:{ fixedrange:true, range:[0,100], ticksuffix:'%', showline:true, linecolor:'#666', linewidth:2, gridcolor:'rgba(80,80,100,0.2)', color:'#aaa', automargin:true, title:{text:'Percentage of Time (%)',font:{size:11,color:'#ccc'},standoff:16} },
       font:{size:11, color:'#ccc'},
-      showlegend:false,
+      showlegend:!showUncertainty,
+      legend:{ itemclick:false, itemdoubleclick:false },
       annotations: lockAnnotations,
       uniformtext: { minsize: 10, mode: 'hide' },
       dragmode:false,
@@ -1949,59 +2022,72 @@ function LabelSplitCharts({ history, sessionId, cohortId, overrides, setOverride
     // Attach click handler (remove previous first to avoid stacking on re-renders)
     div.removeAllListeners('plotly_click');
     div.on('plotly_click', (data) => {
-      if (!canEdit) return;
       const pt = data.points?.[0];
       if (!pt) return;
-      const bucketIdx   = pt.pointIndex;
-      const baseChartData = bucketLevelPercentages(history, label, 5, editableSegmentId);
-      const chartData2 = getChartData(label);
-      const bucketLabel = chartData2.labels[bucketIdx];
-      if (!chartData2.visibleMask?.[bucketIdx]) return;
-      if (!chartData2.editableMask[bucketIdx]) return;
-      const bucketKey = chartData2.bucketKeys[bucketIdx];
-      const initialValues = LEVEL_LABELS.map((_, li) => baseChartData.percentagesPerLevel?.[li]?.[bucketIdx] ?? 0);
-      const currentValues = LEVEL_LABELS.map((_, li) => chartData2.percentagesPerLevel?.[li]?.[bucketIdx] ?? 0);
-      setEditState({ labelIdx: idx, label, bucketIdx, bucketLabel, bucketKey, initialValues, currentValues });
+      const bucketIdx = pt.pointIndex;
+      if (!visibleMask[bucketIdx]) return;
+      const editable = Boolean(canEdit && editableMask[bucketIdx]);
+      if (!showFeatureImportance && !editable) return;
+      const bucketKey = bucketKeys[bucketIdx];
+      const requestIds = showFeatureImportance ? bucketRequestIds[bucketIdx] : [];
+      setSelectedInterval({
+        labelIdx:idx,
+        label,
+        bucketLabel:labels[bucketIdx],
+        bucketKey,
+        initialValues:originalPercentages.map(values => values[bucketIdx]),
+        currentValues:percentagesPerLevel.map(values => values[bucketIdx]),
+        requestIds,
+        explanationStatus:requestIds.length ? 'preparing' : 'failed',
+        editable,
+      });
+      if (showFeatureImportance) {
+        void logEvent(sessionId, cohortId, 'feature_importance_opened', { emotion:label, bucket_key:bucketKey }, userId);
+      }
     });
   }
 
   useEffect(() => {
     LABEL_COLS.forEach((label, idx) => renderChart(label, idx, getChartData(label)));
-  }, [history, overrides, editableSegmentId, canEdit]);
+  }, [history, overrides, editableSegmentId, canEdit, showUncertainty, showFeatureImportance, sessionId, cohortId, userId]);
 
   function handleSave(newVals) {
-    if (!editState) return;
-    const { label, bucketKey } = editState;
+    if (!selectedInterval) return;
+    const { label, bucketKey } = selectedInterval;
     const key = `${label}:${bucketKey}`;
     setOverrides(prev => ({ ...prev, [key]: newVals }));
     onManualEditSaved?.();
-    setEditState(null);
+    setSelectedInterval(null);
   }
 
   const e = React.createElement;
+  const editProps = {
+    sessionId, cohortId, pauseAndReflectNumber, requireTextJustification, userId,
+    onSave:handleSave, onClose:closeInterval,
+  };
+  const clickHint = showFeatureImportance
+    ? (canEdit ? 'Click a bar to view its facial cue or contest the AI prediction' : 'Click a bar to view its facial cue')
+    : (canEdit ? 'Click a bar to contest AI predictions you disagree with' : '');
   return e('div', null,
     e('div', {
       style:{display:'grid', gridTemplateColumns:'repeat(2,minmax(0,1fr))', gap:'0.75rem', marginBottom:'0.75rem'}
     },
       LABEL_COLS.map((label, idx) => {
-        const isEditing = editState?.labelIdx === idx;
         return e('div', { key:label, style:{ position:'relative' } },
           e('div', { className:'panel', style:{padding:'0.6rem'} },
             e('div', { className:'panel-header' }, panelTitle(`${label} split`)),
             e('div', { style:{fontSize:'0.72rem', color:'#9ba3c4', marginTop:'0.15rem', padding:'0 0.1rem'} }, '5 Min Windows'),
-            canEdit
-              ? e('div', { className:'chart-click-hint' }, 'Click a bar to contest AI predictions you disagree with')
-              : null,
+            clickHint ? e('div', { className:'chart-click-hint' }, clickHint) : null,
             e('div', {
               ref: el => chartRefs.current[idx] = el,
               style:{
                 width:'100%',
                 minHeight:'160px',
                 marginTop:'0.5rem',
-                cursor: canEdit ? 'pointer' : 'default',
+                cursor:clickHint ? 'pointer' : 'default',
               },
             }),
-            e('div', {
+            showUncertainty ? e('div', {
               className:'chart-uncertainty-legend',
               role:'img',
               'aria-label':`${label} bar colours from highly uncertain predictions to highly certain predictions`,
@@ -2020,30 +2106,20 @@ function LabelSplitCharts({ history, sessionId, cohortId, overrides, setOverride
                 e('span', null, 'Low'),
                 e('div', { className:'uncertainty-gradient uncertainty-gradient-low' }),
               ),
-            ),
+            ) : null,
           ),
-          // Edit overlay - positioned above the card
-          isEditing ? e('div', {
-            style:{ position:'absolute', top:0, left:'50%', transform:'translateX(-50%)', zIndex:30, width:'290px' }
-          },
-            e(BarEditPanel, {
-              label,
-              bucketLabel: editState.bucketLabel,
-              bucketKey: editState.bucketKey,
-              initialValues: editState.initialValues,
-              currentValues: editState.currentValues,
-              sessionId,
-              cohortId,
-              pauseAndReflectNumber,
-              requireTextJustification,
-              userId,
-              onSave: handleSave,
-              onClose: () => setEditState(null),
-            })
-          ) : null,
+          !showFeatureImportance && selectedInterval?.labelIdx === idx ? e('div', {
+            style:{ position:'absolute', top:0, left:'50%', transform:'translateX(-50%)', zIndex:30, width:'290px' },
+          }, e(BarEditPanel, { ...editProps, ...selectedInterval })) : null,
         );
       })
-    )
+    ),
+    showFeatureImportance && selectedInterval
+      ? e(IntervalExplanationPanel, {
+          ...editProps,
+          selection:selectedInterval,
+        })
+      : null,
   );
 }
 
@@ -2065,6 +2141,7 @@ function App() {
   const [activeCohort,  setActiveCohort]  = useState(null);
   const [newCohortId, setNewCohortId] = useState('');
   const [newActivityType, setNewActivityType] = useState(ACTIVITY_TYPES.WITHOUT_EDIT);
+  const [newFeedbackMode, setNewFeedbackMode] = useState('standard');
   const [newTaskDescription, setNewTaskDescription] = useState('');
   const [adminInfoMsg, setAdminInfoMsg] = useState('');
   const [adminError,   setAdminError]   = useState('');
@@ -2258,6 +2335,7 @@ function App() {
     const group = {
       id: requestedId,
       activity_type: newActivityType,
+      feedback_mode: newFeedbackMode,
       type: newActivityType,
       access_code: generateAccessCode(),
       description: (newTaskDescription || '').trim(),
@@ -2272,7 +2350,7 @@ function App() {
     } catch (e) {
       setAdminError('Failed to create login credential: ' + String(e));
     }
-  }, [newCohortId, newActivityType, newTaskDescription, refreshSessionGroups, cohortIds]);
+  }, [newCohortId, newActivityType, newFeedbackMode, newTaskDescription, refreshSessionGroups, cohortIds]);
 
   const handleLockCohort = useCallback(async (cohortId) => {
     const confirmed = window.confirm(
@@ -2348,11 +2426,16 @@ function App() {
       setAuthError('Invalid access code. Access denied.');
       return;
     }
-    const group = normalizeCohortRow(loginResult.cohort);
+    const group = normalizeCohortRow({
+      ...loginResult.cohort,
+      activity_type: loginResult.session.activity_type || loginResult.cohort.activity_type,
+      feedback_mode: loginResult.session.feedback_mode,
+    });
     const resumedHistory = restorePredictionHistory(loginResult.predictions);
     const activeSessionId = loginResult.session.session_id;
     sessionLockedRef.current = false;
     participantSessionToken = loginResult.token;
+    participantOutboxSessionId = activeSessionId;
     adminSessionToken = '';
     setSessionId(activeSessionId);
     sessionRef.current = activeSessionId;
@@ -2682,11 +2765,10 @@ function App() {
           Math.max(0, now - (activeRunStartedAtRef.current ?? now))
         );
         const row = {
+          request_id: requestId,
           predicted_at: ts,
           active_elapsed_ms: activeElapsedMs,
-          certainty: {},
-          uncertaintyQuartile: {},
-          uncertain: {},
+          probabilities: {},
         };
         row.segment_id = activeSegmentRef.current;
         row.pause_and_reflect_number = activeSegmentRef.current;
@@ -2694,9 +2776,7 @@ function App() {
         for (const lbl of LABEL_COLS) {
           if (prediction[lbl] === undefined) continue;
           row[lbl] = prediction[lbl].label;
-          row.certainty[lbl] = prediction[lbl].certainty;
-          row.uncertaintyQuartile[lbl] = prediction[lbl].uncertaintyQuartile;
-          row.uncertain[lbl] = prediction[lbl].uncertain;
+          row.probabilities[lbl] = prediction[lbl].probabilities;
         }
         setHistory(h => [...h.slice(-4999), row]);
 
@@ -3051,19 +3131,18 @@ function App() {
   useEffect(() => () => handleStop(), []);
 
   const injectDummy = useCallback(() => {
-    const rawDummy = {};
+    const dummy = {};
     for (const lbl of LABEL_COLS) {
       const high = Math.random();
       const threshold = 0.5;
       const label = Number(high >= threshold);
-      rawDummy[lbl] = {
+      dummy[lbl] = {
         label,
         level: LEVEL_LABELS[label],
         probabilities: { 0:+(1 - high).toFixed(4), 1:+high.toFixed(4) },
         threshold,
       };
     }
-    const dummy = addEntropyUncertainty(rawDummy, LABEL_COLS);
     setHistory(h => {
       const lastActiveElapsedMs = h.length
         ? (h[h.length - 1].active_elapsed_ms ?? h.length * WINDOW_SECONDS * 1000)
@@ -3074,15 +3153,11 @@ function App() {
         segment_id: activeSegmentRef.current,
         pause_and_reflect_number: activeSegmentRef.current,
         segment_start_ts: segmentStartedAtWallClockRef.current,
-        certainty: {},
-        uncertaintyQuartile: {},
-        uncertain: {},
+        probabilities: {},
       };
       for (const lbl of LABEL_COLS) {
         row[lbl] = dummy[lbl].label;
-        row.certainty[lbl] = dummy[lbl].certainty;
-        row.uncertaintyQuartile[lbl] = dummy[lbl].uncertaintyQuartile;
-        row.uncertain[lbl] = dummy[lbl].uncertain;
+        row.probabilities[lbl] = dummy[lbl].probabilities;
       }
       return [...h, row];
     });
@@ -3095,10 +3170,7 @@ function App() {
     let cancelled = false;
     (async () => {
       try {
-        const [rows, savedEditCount] = await Promise.all([
-          getManualOverrides(sessionId, activeCohort?.id || null),
-          getManualOverrideCount(sessionId, activeCohort?.id || null, userId),
-        ]);
+        const { rows, count: savedEditCount } = await getManualOverrideState(sessionId);
         if (cancelled || !Array.isArray(rows)) return;
         const next = {};
         for (const row of rows) {
@@ -3166,6 +3238,7 @@ function App() {
       cohortsById[g.id] = {
         id: g.id,
         activity_type: g.activity_type || g.type,
+        feedback_mode: g.feedback_mode,
         type: g.activity_type || g.type,
         description: g.description || '',
         sessions: 0,
@@ -3240,6 +3313,7 @@ function App() {
         'Participant ID',
         'Cohort ID',
         'Activity Type',
+        'Prediction Feedback',
         'Total Edits Made',
         'User Text',
         ...sessionBuckets.flatMap(bucket => [
@@ -3254,6 +3328,7 @@ function App() {
         row.participant_id || '-',
         row.cohort_id || '-',
         getActivityLabelForRow(row),
+        feedbackModeLabel(row.feedback_mode),
         row.edit_count || 0,
         getUserTextForRow(row),
         ...sessionBuckets.flatMap(bucket => {
@@ -3283,9 +3358,10 @@ function App() {
             value:newCohortId,
             onChange:ev=>setNewCohortId(ev.target.value),
           }),
-          e('label', { className:'field-label' }, 'Activity Type'),
+          e('label', { className:'field-label', htmlFor:'cohort-activity-type' }, 'Activity Type'),
           e('select', {
             className:'url-input',
+            id:'cohort-activity-type',
             value:newActivityType,
             onChange:ev=>setNewActivityType(ev.target.value),
           },
@@ -3293,6 +3369,13 @@ function App() {
               e('option', { key:type, value:type }, ACTIVITY_TYPE_LABELS[type])
             )
           ),
+          e('label', { className:'field-label', htmlFor:'cohort-feedback-mode' }, 'Prediction Feedback'),
+          e('select', {
+            className:'url-input',
+            id:'cohort-feedback-mode',
+            value:newFeedbackMode,
+            onChange:ev=>setNewFeedbackMode(ev.target.value),
+          }, Object.entries(FEEDBACK_MODE_LABELS).map(([mode, label]) => e('option', { key:mode, value:mode }, label))),
           e('label', { className:'field-label' }, 'Cohort Note (optional)'),
           e('input', {
             className:'url-input',
@@ -3326,6 +3409,7 @@ function App() {
                 e('tr', null,
                   e('th', { className:'sticky-col', style:stickyCol(0, 190, true) }, 'Cohort ID'),
                   e('th', { className:'sticky-col', style:stickyCol(190, 120, true) }, 'Activity Type'),
+                  e('th', null, 'Prediction Feedback'),
                   e('th', null, 'Task Description'),
                   e('th', null, 'Access Code'),
                   e('th', null, 'Created On'),
@@ -3348,6 +3432,7 @@ function App() {
                       }, g.id)
                     ),
                     e('td', { className:'sticky-col', style:stickyCol(190, 120) }, ACTIVITY_TYPE_LABELS[g.activity_type] || g.activity_type),
+                    e('td', null, feedbackModeLabel(g.feedback_mode)),
                     e('td', null, g.description || '-'),
                     e('td', null, e('span', { style:{fontFamily:'var(--mono)'} }, g.access_code || '-')),
                     e('td', null, g.created_at ? formatSingaporeTime(g.created_at, { year:'numeric', month:'short', day:'2-digit', hour:'2-digit', minute:'2-digit' }) : '-'),
@@ -3366,7 +3451,7 @@ function App() {
                       }, !g.active ? 'Locked' : lockingCohortId === g.id ? 'Locking...' : 'End Class')
                     ),
                   ))
-                  : e('tr', null, e('td', { colSpan:10, style:{color:'var(--muted)'} }, 'No cohorts created yet.'))
+                  : e('tr', null, e('td', { colSpan:11, style:{color:'var(--muted)'} }, 'No cohorts created yet.'))
               )
             )
           )
@@ -3391,6 +3476,7 @@ function App() {
                   e('th', { className:'sticky-col', style:stickyCol(0, 170, true) }, 'Participant ID'),
                   e('th', { className:'sticky-col', style:stickyCol(170, 170, true) }, 'Cohort ID'),
                   e('th', { className:'sticky-col', style:stickyCol(340, 120, true) }, 'Activity Type'),
+                  e('th', null, 'Prediction Feedback'),
                   e('th', { style:{ minWidth:'120px', width:'120px', maxWidth:'120px' } }, 'Total Edits Made'),
                   e('th', { style:{ minWidth:'115px', width:'115px', maxWidth:'115px' } }, 'User Text'),
                   ...sessionBuckets.flatMap(bucket => [
@@ -3408,6 +3494,7 @@ function App() {
                     e('td', { className:'sticky-col', style:stickyCol(0, 170) }, row.participant_id || '-'),
                     e('td', { className:'sticky-col', style:stickyCol(170, 170) }, row.cohort_id || '-'),
                     e('td', { className:'sticky-col', style:stickyCol(340, 120) }, getActivityLabelForRow(row)),
+                    e('td', null, feedbackModeLabel(row.feedback_mode)),
                     e('td', { style:{ minWidth:'120px', width:'120px', maxWidth:'120px' } }, String(row.edit_count || 0)),
                     e('td', { style:{ minWidth:'115px', width:'115px', maxWidth:'115px' } },
                       row.justifications?.length
@@ -3434,7 +3521,7 @@ function App() {
                     }),
                     e('td', null, row.created_at ? formatSingaporeTime(row.created_at, { year:'numeric', month:'short', day:'2-digit', hour:'2-digit', minute:'2-digit' }) : '-'),
                   ))
-                  : e('tr', null, e('td', { colSpan:6 + (sessionBuckets.length * 4), style:{color:'var(--muted)'} }, selectedCohortId ? (adminLoading ? 'Loading participant data...' : 'No submissions found for this cohort.') : 'Select a cohort to view participant reflections.'))
+                  : e('tr', null, e('td', { colSpan:7 + (sessionBuckets.length * 4), style:{color:'var(--muted)'} }, selectedCohortId ? (adminLoading ? 'Loading participant data...' : 'No submissions found for this cohort.') : 'Select a cohort to view participant reflections.'))
               )
             )
           )
@@ -3641,6 +3728,7 @@ function App() {
             pauseAndReflectNumber: activeSegmentRef.current,
             canEdit: editPolicy.canEdit,
             requireTextJustification: editPolicy.requireTextJustification,
+            feedbackMode: activeCohort?.feedback_mode,
             onManualEditSaved: () => setManualEditCount(count => count + 1),
           }),
           e('div', { className:'panel-header', style:{ marginTop:'0.25rem' } }, panelTitle('Emotion Intensity Timeline View', 'chart-title-icon chart-title-icon-wide')),

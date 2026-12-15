@@ -30,10 +30,15 @@ class SessionRecoveryContractTests(unittest.TestCase):
         )
 
     def test_raw_batches_require_participant_token(self) -> None:
-        self.assertIn('input?.action === "save_blendshape_batch"', self.edge)
-        self.assertIn('participant?.role !== "oelm-participant"', self.edge)
-        self.assertIn('expectedFeatureCount = 52', self.edge)
-        self.assertIn('values.length > 300', self.edge)
+        start = self.edge.index("const PARTICIPANT_ACTIONS = new Set([")
+        end = self.edge.index("]);", start)
+        self.assertIn('"save_blendshape_batch"', self.edge[start:end])
+        start = self.edge.index("if (PARTICIPANT_ACTIONS.has(input?.action))")
+        end = self.edge.index('if (input?.action === "login")', start)
+        participant_handler = self.edge[start:end]
+        self.assertIn('participant?.role !== "oelm-participant"', participant_handler)
+        self.assertIn('expectedFeatureCount = 52', participant_handler)
+        self.assertIn('values.length > 300', participant_handler)
 
     def test_raw_table_is_not_exposed_to_browser_roles(self) -> None:
         self.assertIn("values jsonb not null", self.migration)

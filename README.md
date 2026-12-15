@@ -88,6 +88,16 @@ python -m http.server 8080
 Open `http://localhost:8080`. Predictions, timelines, split charts, manual
 overrides, saved probabilities, and simulated predictions all use only Low/High.
 
+### Select prediction feedback for a cohort
+
+The instructor sets **Activity Type** and **Prediction Feedback** when creating
+a cohort. Activity Type controls whether students can edit an interval and
+whether an edit requires a written justification. Prediction Feedback can be
+**Standard**, **Uncertainty**, **Feature Importance**, or **Uncertainty +
+Feature Importance**. A participant keeps the assigned feedback mode when
+resuming a session. The instructor can see it in both dashboard tables and in
+the participant CSV export.
+
 ### Five-minute uncertainty display
 
 The five-minute Low/High split charts summarize uncertainty from the same
@@ -128,6 +138,34 @@ Hovering over a bar reports the Q4 uncertain count and actual prediction count.
 Partial intervals therefore use their real number of valid predictions rather
 than assuming every bucket contains 30.
 
+### Run asynchronous feature explanations
+
+Feature explanations are intentionally not calculated by the prediction API.
+After `emotion_predictions` is saved, a private Supabase queue wakes a separate
+worker. The worker calculates native XGBoost TreeSHAP contributions independently
+for Boredom, Engagement, Confusion, and Frustration.
+
+Run `docs/supabase-feedback-modes.sql`, `docs/supabase-feature-explanations.sql`, and
+`docs/supabase-participant-dashboard.sql` in the Supabase SQL Editor before
+redeploying `supabase/functions/oelm-admin`. Then start the worker in a separate
+terminal or deployment service:
+
+```powershell
+python -m venv .venv-worker
+.\.venv-worker\Scripts\python -m pip install -r requirements-worker.txt
+$env:SUPABASE_DB_URL = 'postgresql://...your pooled Supabase connection...'
+.\.venv-worker\Scripts\python shap_worker.py
+```
+
+Use a server-side pooled Postgres connection string. Never put
+`SUPABASE_DB_URL` in `src/config.local.js` or any browser-delivered file. For a
+container deployment, build `Dockerfile.worker` as a second service; do not run
+it in the prediction API container.
+
+The five-minute graph polls through the participant-authenticated Edge Function.
+It ranks each facial movement by mean absolute contribution across the prediction
+rows in that interval, while preserving signed contributions in storage.
+
 ## API contract
 
 Endpoints:
@@ -167,9 +205,13 @@ for the complete deployment and verification workflow.
 
 ```text
 app.py                         Binary FastAPI inference service
+oelm_explanations.py           Native TreeSHAP and blendshape grouping
+shap_worker.py                 Separate durable-queue explanation worker
 binary_models/                 Four UBJ models, thresholds, feature order, metrics
 Dockerfile                     Hugging Face Docker Space image
+Dockerfile.worker              Separate explanation-worker image
 requirements.txt               Lightweight API-only Python dependencies
+requirements-worker.txt        Worker-only Python dependencies
 index.html                     Browser entry point
 src/app.js                     React interface and MediaPipe processing
 src/config.example.js          Safe configuration template
@@ -189,6 +231,7 @@ The frontend uses the following tables:
 - `pause_reflection_aoi`
 - `login_credentials`
 - `logs`
+- `prediction_explanations` (server/Edge Function access only)
 
 Apply the SQL files in `docs/` as described by their headers. Keep all Supabase,
 Hugging Face, ID, and password values in the ignored `src/config.local.js` or in

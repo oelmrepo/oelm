@@ -91,7 +91,8 @@ class FrontendBinaryContractTests(unittest.TestCase):
 
     def test_uncertainty_gradients_are_integrated_below_each_chart(self) -> None:
         styles = (ROOT_DIR / "src" / "styles.css").read_text(encoding="utf-8")
-        self.assertIn("showlegend:false", self.source)
+        self.assertIn("showlegend:!showUncertainty", self.source)
+        self.assertIn("showUncertainty ? e('div', {\n              className:'chart-uncertainty-legend'", self.source)
         self.assertIn("className:'chart-uncertainty-legend'", self.source)
         self.assertIn("'Highly uncertain predictions'", self.source)
         self.assertIn("'Highly certain predictions'", self.source)
@@ -107,7 +108,14 @@ class FrontendBinaryContractTests(unittest.TestCase):
         self.assertIn("queueRawBlendshapeBatch(false)", self.source)
         self.assertIn("queueRawBlendshapeBatch(true)", self.source)
         self.assertIn("participantRequest('save_blendshape_batch'", self.source)
-        self.assertIn("const res = await fetchWithRetry(ADMIN_API_URL", self.source)
+        start = self.source.index("async function participantRequest(")
+        end = self.source.index("function isSessionLockedError(", start)
+        participant_request = self.source[start:end]
+        self.assertIn(
+            "['save_log', 'save_manual_override'].includes(action) ? fetchWithTimeout : fetchWithRetry",
+            participant_request,
+        )
+        self.assertIn("await requestFetch(ADMIN_API_URL", participant_request)
         self.assertNotIn("CompressionStream", self.source)
 
     def test_participant_relogin_restores_binary_history(self) -> None:

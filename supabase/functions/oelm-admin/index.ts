@@ -2,6 +2,47 @@ import { createClient } from "npm:@supabase/supabase-js@2";
 
 const encoder = new TextEncoder();
 const ACTIVE_MODEL_VERSION = "xgb260-static-seed1729-v1";
+const EMOTIONS = ["Boredom", "Engagement", "Confusion", "Frustration"];
+const ACTIVITY_TYPES = new Set(["without_edit", "with_edit", "with_edit_justification"]);
+const FEEDBACK_MODES = new Set(["standard", "uncertainty", "feature_importance", "both"]);
+const SESSION_COLUMNS = "id,session_id,label,created_at,cohort_id,activity_type,feedback_mode,participant_id,status,locked_at,locked_by";
+const PARTICIPANT_ACTIONS = new Set([
+  "session_status", "save_blendshape_batch", "save_prediction", "feature_explanations",
+  "save_log", "save_pause_aoi", "save_delivery_event", "manual_overrides", "save_manual_override",
+]);
+const ACTIVITY_EVENTS = new Set([
+  "changes_made", "session_relogin_success", "session_login_success", "session_started",
+  "session_resumed", "session_paused", "session_stopped", "monitor_window_closed", "vlearn_link_added",
+  "feature_importance_opened",
+]);
+const BLENDSHAPES = [
+  "_neutral", "browDownLeft", "browDownRight", "browInnerUp", "browOuterUpLeft", "browOuterUpRight",
+  "cheekPuff", "cheekSquintLeft", "cheekSquintRight", "eyeBlinkLeft", "eyeBlinkRight",
+  "eyeLookDownLeft", "eyeLookDownRight", "eyeLookInLeft", "eyeLookInRight", "eyeLookOutLeft", "eyeLookOutRight",
+  "eyeLookUpLeft", "eyeLookUpRight", "eyeSquintLeft", "eyeSquintRight", "eyeWideLeft", "eyeWideRight",
+  "jawForward", "jawLeft", "jawOpen", "jawRight", "mouthClose", "mouthDimpleLeft", "mouthDimpleRight",
+  "mouthFrownLeft", "mouthFrownRight", "mouthFunnel", "mouthLeft", "mouthLowerDownLeft", "mouthLowerDownRight",
+  "mouthPressLeft", "mouthPressRight", "mouthPucker", "mouthRight", "mouthRollLower", "mouthRollUpper",
+  "mouthShrugLower", "mouthShrugUpper", "mouthSmileLeft", "mouthSmileRight", "mouthStretchLeft",
+  "mouthStretchRight", "mouthUpperUpLeft", "mouthUpperUpRight", "noseSneerLeft", "noseSneerRight",
+];
+const PREDICTION_FEATURES = BLENDSHAPES.flatMap(name =>
+  ["mean", "std", "min", "max", "median"].map(stat => `${name}_${stat}`)
+);
+
+function isUnitNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 1;
+}
+
+function isNonnegativeInteger(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+function isPercentagePair(value: unknown): value is number[] {
+  return Array.isArray(value) && value.length === 2 &&
+    value.every(number => typeof number === "number" && isUnitNumber(number / 100)) &&
+    Math.abs(value[0] + value[1] - 100) <= 1.1;
+}
 
 function json(body: unknown, status = 200, origin = "") {
   return new Response(JSON.stringify(body), {
@@ -163,7 +204,7 @@ Deno.serve(async request => {
     }
 
     const { data: cohorts, error: cohortError } = await db.from("login_credentials")
-      .select("cohort_id,created_at,activity_type,task_description,active")
+      .select("cohort_id,created_at,activity_type,feedback_mode,task_description,active")
       .eq("access_code", accessCode)
       .or("active.eq.true,active.is.null")
       .limit(1);
@@ -173,7 +214,7 @@ Deno.serve(async request => {
 
     const cohortId = String(cohort.cohort_id);
     const { data: previousSessions, error: sessionLookupError } = await db.from("sessions")
-      .select("id,session_id,label,created_at,cohort_id,activity_type,participant_id,status,locked_at,locked_by")
+      .select(SESSION_COLUMNS)
       .eq("cohort_id", cohortId)
       .eq("participant_id", participantId)
       .eq("status", "active")
@@ -191,9 +232,10 @@ Deno.serve(async request => {
         participant_id: participantId,
         cohort_id: cohortId,
         activity_type: cohort.activity_type || "without_edit",
+        feedback_mode: cohort.feedback_mode ?? "standard",
         created_at: new Date().toISOString(),
         status: "active",
-      }).select("id,session_id,label,created_at,cohort_id,activity_type,participant_id,status,locked_at,locked_by").single();
+      }).select(SESSION_COLUMNS).single();
       if (createError) {
         if (/SESSION_LOCKED/i.test(createError.message)) {
           return json({ error: "This class has ended and no longer accepts participants.", code: "SESSION_LOCKED" }, 423, origin);
@@ -221,19 +263,21 @@ Deno.serve(async request => {
     };
 
     let predictionQuery = await loadPredictions(
-      "predicted_at,label,pause_and_reflect_number,active_elapsed_ms,segment_id,segment_start_ts,model_version",
+      "request_id,predicted_at,label,probabilities,pause_and_reflect_number,active_elapsed_ms,segment_id,segment_start_ts,model_version",
     );
     // This fallback keeps existing deployments usable while the migration is
     // being applied. Exact elapsed-time restoration starts after the new
     // columns exist.
     if (predictionQuery.error && /active_elapsed_ms|segment_id|segment_start_ts/i.test(predictionQuery.error.message)) {
-      predictionQuery = await loadPredictions("predicted_at,label,pause_and_reflect_number,model_version");
+      predictionQuery = await loadPredictions("request_id,predicted_at,label,probabilities,pause_and_reflect_number,model_version");
     }
     if (predictionQuery.error) return json({ error: predictionQuery.error.message }, 500, origin);
 
     const predictions = (predictionQuery.data || []).map((row, index) => ({
+      request_id: row.request_id,
       predicted_at: row.predicted_at,
       labels: normalizeStoredLabel(row.label),
+      probabilities: row.probabilities,
       pause_and_reflect_number: row.pause_and_reflect_number || row.segment_id || 1,
       segment_id: row.segment_id || row.pause_and_reflect_number || 1,
       active_elapsed_ms: row.active_elapsed_ms || ((index + 1) * 10_000),
@@ -248,6 +292,7 @@ Deno.serve(async request => {
         cohort_id: cohortId,
         created_at: cohort.created_at,
         activity_type: cohort.activity_type,
+        feedback_mode: cohort.feedback_mode,
         task_description: cohort.task_description,
       },
       session: { ...session, session_id: sessionId },
@@ -255,7 +300,7 @@ Deno.serve(async request => {
     }, 200, origin);
   }
 
-  if (input?.action === "session_status" || input?.action === "save_blendshape_batch") {
+  if (PARTICIPANT_ACTIONS.has(input?.action)) {
     const bearer = (request.headers.get("authorization") || "").replace(/^Bearer\s+/i, "");
     const participant = await readSignedToken(bearer, sessionSecret);
     if (participant?.role !== "oelm-participant") {
@@ -263,7 +308,7 @@ Deno.serve(async request => {
     }
 
     const { data: currentSession, error: currentSessionError } = await db.from("sessions")
-      .select("session_id,status,locked_at")
+      .select("session_id,status,locked_at,activity_type,feedback_mode")
       .eq("session_id", participant.session_id)
       .eq("participant_id", participant.participant_id)
       .eq("cohort_id", participant.cohort_id)
@@ -274,6 +319,8 @@ Deno.serve(async request => {
     }
 
     const sessionActive = currentSession.status === "active";
+    const feedbackMode = currentSession.feedback_mode ?? "standard";
+    const featureImportanceEnabled = feedbackMode === "feature_importance" || feedbackMode === "both";
     if (input?.action === "session_status") {
       return json({
         active: sessionActive,
@@ -281,12 +328,224 @@ Deno.serve(async request => {
         locked_at: currentSession.locked_at || null,
       }, 200, origin);
     }
+
+    if (input?.action === "feature_explanations") {
+      if (!featureImportanceEnabled) return json({ error: "Feature importance is disabled for this session." }, 403, origin);
+      const emotion = String(input?.emotion || "");
+      if (!EMOTIONS.includes(emotion)) {
+        return json({ error: "Emotion is invalid." }, 400, origin);
+      }
+      const requestIds = Array.isArray(input?.request_ids)
+        ? [...new Set(input.request_ids.map((value: unknown) => String(value || "").trim()))]
+        : [];
+      if (
+        requestIds.length < 1 ||
+        requestIds.length > 100 ||
+        requestIds.some(value => !value || value.length > 128 || !/^[a-zA-Z0-9-]+$/.test(value))
+      ) {
+        return json({ error: "Between 1 and 100 valid prediction IDs are required." }, 400, origin);
+      }
+
+      const { data, error } = await db.from("prediction_explanations")
+        .select("request_id,emotion,status,feature_contributions,top_features,attempt_count,completed_at")
+        .eq("session_id", participant.session_id)
+        .eq("emotion", emotion)
+        .in("request_id", requestIds);
+      if (error) return json({ error: error.message }, 500, origin);
+      return json({ explanations: data || [], expected_count: requestIds.length }, 200, origin);
+    }
+
+    const identity = {
+      session_id: currentSession.session_id,
+      participant_id: participant.participant_id,
+      cohort_id: participant.cohort_id,
+    };
+    if (input.action === "manual_overrides") {
+      if (input.session_id !== identity.session_id) return json({ error: "Session mismatch." }, 403, origin);
+      const [active, history] = await Promise.all([
+        db.from("manual_overrides").select("bucket_label,label_col,level_percentages")
+          .match(identity).eq("status", true).order("overridden_at", { ascending: false }),
+        db.from("manual_overrides").select("id", { count: "exact", head: true }).match(identity),
+      ]);
+      if (active.error || history.error) return json({ error: "Manual edits could not be loaded." }, 500, origin);
+      return json({ rows: active.data || [], count: history.count || 0 }, 200, origin);
+    }
+
     if (!sessionActive) {
       return json({
         error: "This class has ended and the session is locked.",
         code: "SESSION_LOCKED",
         locked_at: currentSession.locked_at || null,
       }, 423, origin);
+    }
+
+    if (["save_log", "save_pause_aoi", "save_delivery_event", "save_manual_override"].includes(input.action)) {
+      const item = input.payload;
+      if (item?.session_id !== identity.session_id) return json({ error: "Session mismatch." }, 403, origin);
+      const pause = item.pause_and_reflect_number;
+      const validPause = isNonnegativeInteger(pause) && pause > 0 && pause <= 2147483647;
+      let result;
+      if (input.action === "save_log") {
+        const url = item.vlearn_url;
+        if (!ACTIVITY_EVENTS.has(item.event_name) ||
+            (url != null && (typeof url !== "string" || url.length > 4096))) {
+          return json({ error: "Activity event is invalid." }, 400, origin);
+        }
+        let eventData = {};
+        if (item.event_name === "feature_importance_opened") {
+          if (!featureImportanceEnabled) return json({ error: "Feature importance is disabled for this session." }, 403, origin);
+          const { emotion, bucket_key } = item.event_data || {};
+          if (!EMOTIONS.includes(emotion) || typeof bucket_key !== "string" ||
+              !/^seg\d{1,10}:\d{1,16}-\d{1,16}$/.test(bucket_key)) {
+            return json({ error: "Explanation event is invalid." }, 400, origin);
+          }
+          eventData = { emotion, bucket_key };
+        }
+        result = await db.from("logs").insert({
+          ...identity, event_name: item.event_name, feedback_mode: feedbackMode,
+          event_data: eventData, vlearn_url: url ?? null,
+        });
+      } else if (input.action === "save_pause_aoi") {
+        const { total_pause_ms: total, inside_aoi_ms: inside, valid_gaze_frames: valid, total_gaze_frames: frames } = item;
+        if (!validPause || ![total, inside, valid, frames].every(isNonnegativeInteger) ||
+            inside > total || valid > frames || frames > 2147483647 ||
+            typeof item.paused_at !== "string" || typeof item.resumed_at !== "string" ||
+            !Number.isFinite(Date.parse(item.paused_at)) || !Number.isFinite(Date.parse(item.resumed_at)) ||
+            Date.parse(item.resumed_at) < Date.parse(item.paused_at) ||
+            !["resumed", "stopped"].includes(item.ended_by)) {
+          return json({ error: "Reflection metrics are invalid." }, 400, origin);
+        }
+        result = await db.from("pause_reflection_aoi").upsert({
+          ...identity, pause_and_reflect_number: pause, paused_at: item.paused_at, resumed_at: item.resumed_at,
+          total_pause_ms: total, inside_aoi_ms: inside, aoi_percent: total ? Number((100 * inside / total).toFixed(2)) : 0,
+          valid_gaze_frames: valid, total_gaze_frames: frames, ended_by: item.ended_by,
+        }, { onConflict: "session_id,pause_and_reflect_number" });
+      } else if (input.action === "save_delivery_event") {
+        if (typeof item.request_id !== "string" || !/^[a-zA-Z0-9-]{1,128}$/.test(item.request_id) ||
+            !["hugging_face", "supabase"].includes(item.event_source) ||
+            !["missed", "failed", "recovered"].includes(item.delivery_status) ||
+            !isNonnegativeInteger(item.attempt_count) || item.attempt_count < 1 || item.attempt_count > 2147483647 ||
+            (pause != null && !validPause)) {
+          return json({ error: "Delivery event is invalid." }, 400, origin);
+        }
+        const event = {
+          pause_and_reflect_number: pause ?? null,
+          feedback_mode: feedbackMode,
+          event_source: item.event_source, delivery_status: item.delivery_status, attempt_count: item.attempt_count,
+          error_message: String(item.error_message || "").slice(0, 1000), last_attempt_at: new Date().toISOString(),
+        };
+        result = await db.from("prediction_delivery_events").upsert({
+          ...identity, ...event, request_id: item.request_id,
+        }, { onConflict: "request_id", ignoreDuplicates: true });
+        if (!result.error && item.delivery_status === "recovered") {
+          result = await db.from("prediction_delivery_events").update(event)
+            .eq("request_id", item.request_id).match(identity).eq("delivery_status", "failed");
+        }
+      } else {
+        const { bucket_label, label_col, level_percentages, original_predictions } = item;
+        const justification = item.justification ?? "";
+        const activityType = currentSession.activity_type || "without_edit";
+        if (activityType === "without_edit") return json({ error: "Editing is disabled for this session." }, 403, origin);
+        if (!validPause || typeof bucket_label !== "string" || !bucket_label || bucket_label.length > 200 ||
+            !EMOTIONS.includes(label_col) || !isPercentagePair(level_percentages) ||
+            !isPercentagePair(original_predictions) || typeof justification !== "string" || justification.length > 8000) {
+          return json({ error: "Manual edit is invalid." }, 400, origin);
+        }
+        const wordsEdited = justification.trim() ? justification.trim().split(/\s+/).length : 0;
+        if (activityType !== "with_edit" && wordsEdited < 5) {
+          return json({ error: "An edit requires at least five words of explanation." }, 400, origin);
+        }
+        const major = level_percentages.some((value, index) => Math.abs(value - original_predictions[index]) > 20);
+        result = await db.rpc("save_oelm_manual_override", {
+          p_session_id: identity.session_id,
+          p_payload: {
+            pause_and_reflect_number: pause, bucket_label, label_col, level_percentages, original_predictions,
+            justification: justification || null, is_major_change: major, is_minor_change: !major,
+            words_edited: wordsEdited,
+          },
+        });
+      }
+      if (result.error?.message.includes("SESSION_LOCKED")) {
+        return json({ error: "This class has ended and the session is locked.", code: "SESSION_LOCKED" }, 423, origin);
+      }
+      if (result.error) {
+        console.error("Participant data save failed", input.action, result.error.code);
+        return json({ error: "Participant data could not be saved." }, 500, origin);
+      }
+      return json({ saved: true }, 200, origin);
+    }
+
+    if (input?.action === "save_prediction") {
+      const prediction = input?.prediction;
+      const requestId = prediction?.request_id;
+      if (prediction?.session_id !== currentSession.session_id) {
+        return json({ error: "Prediction belongs to another session." }, 403, origin);
+      }
+      if (typeof requestId !== "string" || !/^[a-zA-Z0-9-]{1,128}$/.test(requestId) ||
+          prediction.model_version !== ACTIVE_MODEL_VERSION) {
+        return json({ error: "Prediction ID or model version is invalid." }, 400, origin);
+      }
+      const labels = normalizeStoredLabel(prediction.label);
+      const probabilities = prediction.probabilities;
+      const rawData = prediction.raw_data;
+      const validOutputs = EMOTIONS.every(emotion =>
+        (labels?.[emotion] === 0 || labels?.[emotion] === 1) &&
+        isUnitNumber(probabilities?.[emotion]?.[0]) && isUnitNumber(probabilities?.[emotion]?.[1])
+      );
+      if (!validOutputs || !rawData || Object.keys(rawData).length !== PREDICTION_FEATURES.length ||
+          !PREDICTION_FEATURES.every(feature => isUnitNumber(rawData[feature]))) {
+        return json({ error: "Prediction outputs or model features are invalid." }, 400, origin);
+      }
+      const { active_elapsed_ms, segment_id, pause_and_reflect_number, segment_start_ts, delivery_attempts } = prediction;
+      const validTiming = (active_elapsed_ms == null || Number.isSafeInteger(active_elapsed_ms) && active_elapsed_ms >= 0) &&
+        [segment_id, pause_and_reflect_number].every(value =>
+          value == null || Number.isInteger(value) && value > 0 && value <= 2147483647
+        ) &&
+        (segment_start_ts == null || typeof segment_start_ts === "string" && Number.isFinite(Date.parse(segment_start_ts)));
+      if (!validTiming || !Number.isInteger(delivery_attempts) || delivery_attempts < 1 || delivery_attempts > 2147483647) {
+        return json({ error: "Prediction timing or delivery metadata is invalid." }, 400, origin);
+      }
+      const row = {
+        request_id: requestId,
+        session_id: currentSession.session_id,
+        participant_id: participant.participant_id,
+        cohort_id: participant.cohort_id,
+        activity_type: currentSession.activity_type,
+        feedback_mode: feedbackMode,
+        label: JSON.stringify(Object.fromEntries(EMOTIONS.map(emotion => [emotion, labels[emotion]]))),
+        probabilities: Object.fromEntries(EMOTIONS.map(emotion => [
+          emotion, { 0: probabilities[emotion][0], 1: probabilities[emotion][1] },
+        ])),
+        confidence: Number(Math.max(...EMOTIONS.map(emotion => probabilities[emotion][labels[emotion]])).toFixed(5)),
+        raw_data: rawData,
+        model_version: ACTIVE_MODEL_VERSION,
+        active_elapsed_ms,
+        segment_id,
+        pause_and_reflect_number,
+        segment_start_ts,
+        delivery_status: delivery_attempts === 1 ? "saved" : "recovered",
+        delivery_attempts,
+      };
+      const { data: inserted, error } = await db.from("emotion_predictions")
+        .upsert(row, { onConflict: "request_id", ignoreDuplicates: true })
+        .select("request_id");
+      if (error?.message.includes("SESSION_LOCKED")) {
+        return json({ error: "This class has ended and the session is locked.", code: "SESSION_LOCKED" }, 423, origin);
+      }
+      if (error) {
+        console.error("Prediction save failed", error.code);
+        return json({ error: "Prediction could not be saved." }, 500, origin);
+      }
+      if (!inserted?.length) {
+        const { data: existing, error: lookupError } = await db.from("emotion_predictions")
+          .select("request_id")
+          .eq("request_id", requestId)
+          .eq("session_id", currentSession.session_id)
+          .maybeSingle();
+        if (lookupError) return json({ error: "Prediction save could not be confirmed." }, 500, origin);
+        if (!existing) return json({ error: "Prediction ID is already in use." }, 409, origin);
+      }
+      return json({ saved: true, request_id: requestId }, 200, origin);
     }
 
     const values = input?.values;
@@ -357,7 +616,7 @@ Deno.serve(async request => {
 
   if (input?.action === "list_cohorts") {
     const { data, error } = await db.from("login_credentials")
-      .select("cohort_id,access_code,created_at,activity_type,task_description,active")
+      .select("cohort_id,access_code,created_at,activity_type,feedback_mode,task_description,active")
       .order("created_at", { ascending: false })
       .limit(500);
     if (error) return json({ error: error.message }, 500, origin);
@@ -369,11 +628,17 @@ Deno.serve(async request => {
     if (!String(cohort.id || "").trim() || !String(cohort.access_code || "").trim()) {
       return json({ error: "Cohort ID and access code are required." }, 400, origin);
     }
+    const activityType = cohort.activity_type ?? "without_edit";
+    const feedbackMode = cohort.feedback_mode ?? "standard";
+    if (!ACTIVITY_TYPES.has(activityType) || !FEEDBACK_MODES.has(feedbackMode)) {
+      return json({ error: "Activity type or prediction feedback is invalid." }, 400, origin);
+    }
     const { data, error } = await db.from("login_credentials").insert({
       cohort_id: String(cohort.id).trim(),
       access_code: String(cohort.access_code).trim(),
       created_at: cohort.created_at || new Date().toISOString(),
-      activity_type: cohort.activity_type || "without_edit",
+      activity_type: activityType,
+      feedback_mode: feedbackMode,
       task_description: String(cohort.description || "").trim(),
       active: true,
     }).select();
@@ -383,9 +648,9 @@ Deno.serve(async request => {
 
   if (input?.action === "overview") {
     const [sessions, predictions, overrides, aoi] = await Promise.all([
-      db.from("sessions").select("id,session_id,label,created_at,cohort_id,activity_type,participant_id,status,locked_at,locked_by").order("created_at", { ascending: false }).limit(500),
-      db.from("emotion_predictions").select("session_id,participant_id,cohort_id,activity_type,pause_and_reflect_number,predicted_at").eq("model_version", ACTIVE_MODEL_VERSION).order("predicted_at", { ascending: false }).limit(20000),
-      db.from("manual_overrides").select("session_id,cohort_id,participant_id,pause_and_reflect_number,bucket_label,label_col,is_minor_change,is_major_change,words_edited,justification,overridden_at,status").order("overridden_at", { ascending: false }).limit(10000),
+      db.from("sessions").select(SESSION_COLUMNS).order("created_at", { ascending: false }).limit(500),
+      db.from("emotion_predictions").select("session_id,participant_id,cohort_id,activity_type,feedback_mode,pause_and_reflect_number,predicted_at").eq("model_version", ACTIVE_MODEL_VERSION).order("predicted_at", { ascending: false }).limit(20000),
+      db.from("manual_overrides").select("session_id,cohort_id,participant_id,feedback_mode,pause_and_reflect_number,bucket_label,label_col,is_minor_change,is_major_change,words_edited,justification,overridden_at,status").order("overridden_at", { ascending: false }).limit(10000),
       db.from("pause_reflection_aoi").select("session_id,cohort_id,participant_id,pause_and_reflect_number,total_pause_ms,inside_aoi_ms,aoi_percent,valid_gaze_frames,total_gaze_frames,paused_at,resumed_at").order("paused_at", { ascending: false }).limit(10000),
     ]);
     const failure = sessions.error || predictions.error || overrides.error;

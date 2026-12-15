@@ -39,6 +39,15 @@ export function uncertaintyQuartile(emotion, entropy) {
   return thresholdIndex === -1 ? HIGHEST_UNCERTAINTY_QUARTILE : thresholdIndex + 1;
 }
 
+export function isUncertainPrediction(emotion, probabilities) {
+  const low = probabilities?.[0];
+  const high = probabilities?.[1];
+  if (![low, high].every(value => Number.isFinite(value) && value >= 0 && value <= 1) || low + high <= 0) {
+    return null;
+  }
+  return uncertaintyQuartile(emotion, binaryEntropy(low, high)) === HIGHEST_UNCERTAINTY_QUARTILE;
+}
+
 export function addEntropyUncertainty(prediction, labels) {
   const enriched = { ...prediction };
   for (const label of labels) {

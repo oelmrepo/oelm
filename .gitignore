@@ -2,6 +2,7 @@
 .venv-behavior/
 .venv-api/
 .sites-runtime/
+node_modules/
 ml/artifacts/
 ml/.artifact-work/
 __pycache__/

@@ -27,6 +27,19 @@ instructor class lock, disables future participant logins, and installs
 database triggers that reject late, in-flight, or queued writes from locked
 sessions. Deploy the updated Edge Function only after this migration succeeds.
 
+Run `docs/supabase-feedback-modes.sql` to add the instructor's Prediction
+Feedback setting to cohorts, sessions, predictions, manual edits, and logs.
+Historical rows without a recorded assignment keep a null value.
+
+Apply `docs/supabase-feature-explanations.sql` again if the worker is already
+deployed. Its private trigger enqueues one job for each prediction in a
+Feature Importance or Uncertainty + Feature Importance session. Each job
+produces four per-emotion rows using the existing worker and queue.
+
+Apply `docs/supabase-participant-dashboard.sql` to update the transaction for
+saving manual edits. Deploy `oelm-admin` after these SQL files, then publish
+the matching frontend files in `dist`.
+
 ## 2. Configure the administrator Edge Function
 
 Deploy `supabase/functions/oelm-admin/index.ts` as the `oelm-admin` function with
@@ -69,9 +82,8 @@ design; never return a secret or service-role key from `public_config`.
 
 1. Confirm an invalid cohort code is rejected.
 2. Confirm a valid code creates a session and predictions.
-3. In browser Network tools, confirm participant login calls
-   `/rest/v1/rpc/validate_cohort_access_code` and never selects
-   `/rest/v1/login_credentials`.
+3. In browser Network tools, confirm participant login calls `participant_login`
+   on `oelm-admin` and the browser never selects `/rest/v1/login_credentials`.
 4. Confirm the administrator credentials open the administrator view.
 5. Confirm cohort creation and reporting work through `oelm-admin`.
 6. Confirm a direct browser request to `/rest/v1/login_credentials` is denied.
@@ -80,6 +92,15 @@ design; never return a secret or service-role key from `public_config`.
 8. Confirm `emotion_predictions.request_id` is populated and unique, then
    briefly test an offline/online transition and confirm the queued row is
    eventually marked `recovered`.
+9. Start the separate `Dockerfile.worker` service with `SUPABASE_DB_URL`. In a
+   Feature Importance or Uncertainty + Feature Importance cohort, confirm four
+   `prediction_explanations` rows become `ready` for a prediction. Standard and
+   Uncertainty cohorts should save predictions without new explanation rows.
+10. Resume a participant session and confirm its Prediction Feedback, any
+    uncertainty colors, and access to explanations match the original mode.
+11. Confirm the dashboard tables, participant CSV, and `logs.feedback_mode`
+    report the assignment. Opening a facial cue records
+    `feature_importance_opened` with the emotion and interval key.
 
 Participant isolation is a separate database change. Until owner-based RLS is
 installed on sessions and child tables, do not assume one participant is unable
