@@ -120,8 +120,10 @@ weights:
 Every bar remains fully opaque: Low uses four dark-to-bright blue shades and
 High uses four dark-to-bright orange shades. A larger Q4 share selects a darker
 quartile shade of the same level colour, and a light outline keeps the darkest
-bars visible against the chart background. The legend labels the four bands from
-Q4 highest to Q1 lowest.
+bars visible against the chart background. Each emotion chart includes its High
+and Low gradient legend directly below the plot. The four bands run from
+`Highly uncertain predictions` through Q3 and Q2 to
+`Highly certain predictions`.
 Hovering over a bar reports the Q4 uncertain count and actual prediction count.
 Partial intervals therefore use their real number of valid predictions rather
 than assuming every bucket contains 30.

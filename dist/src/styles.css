@@ -515,39 +515,25 @@
     padding: 0 0.75rem 0.3rem;
     letter-spacing: 0.03em;
   }
-  .uncertainty-heatmap {
-    display:flex;
-    align-items:center;
-    gap:0.75rem;
-    margin:0 0 0.75rem;
-    padding:0.65rem 0.85rem;
-    border:1px solid var(--border);
-    border-radius:10px;
-    background:rgba(17,20,32,.72);
+  .chart-uncertainty-legend {
+    width:min(440px,calc(100% - 1rem));
+    margin:-0.15rem auto 0.5rem;
     color:var(--subtext);
-    font-size:0.68rem;
+    font-size:0.62rem;
   }
-  .uncertainty-heatmap-title {
-    color:var(--text);
-    font-family:var(--mono);
-    font-weight:700;
-    white-space:nowrap;
-  }
-  .uncertainty-heatmap-scale {
-    width:min(320px,100%);
-  }
-  .uncertainty-axis-labels {
+  .chart-uncertainty-legend-labels {
     display:grid;
     grid-template-columns:repeat(4,1fr);
     margin-left:34px;
-    margin-bottom:0.2rem;
+    margin-bottom:0.25rem;
+    line-height:1.15;
   }
-  .uncertainty-axis-labels span { text-align:center; }
-  .uncertainty-axis-labels span:first-child { text-align:left; }
-  .uncertainty-axis-labels span:last-child { text-align:right; }
-  .uncertainty-heatmap-row {
+  .chart-uncertainty-legend-labels span { text-align:center; }
+  .chart-uncertainty-legend-labels span:first-child { text-align:left; }
+  .chart-uncertainty-legend-labels span:last-child { text-align:right; }
+  .chart-uncertainty-legend-row {
     display:grid;
-    grid-template-columns:28px minmax(150px,280px);
+    grid-template-columns:28px minmax(150px,1fr);
     align-items:center;
     gap:0.35rem;
     margin-top:0.18rem;
@@ -571,17 +557,10 @@
       #CF5C15 50% 75%,
       #F97316 75% 100%);
   }
-  .uncertainty-heatmap-note {
-    margin-left:auto;
-    text-align:right;
-  }
-
   ::-webkit-scrollbar { width:4px; }
   ::-webkit-scrollbar-track { background:transparent; }
   ::-webkit-scrollbar-thumb { background:var(--border); border-radius:2px; }
 
   @media (max-width: 960px) {
     .gateway-grid { grid-template-columns:1fr; }
-    .uncertainty-heatmap { align-items:flex-start; flex-direction:column; }
-    .uncertainty-heatmap-note { margin-left:0; text-align:left; }
   }

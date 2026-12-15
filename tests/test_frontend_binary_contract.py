@@ -89,6 +89,18 @@ class FrontendBinaryContractTests(unittest.TestCase):
             with self.subTest(fragment=fragment):
                 self.assertIn(fragment, self.source)
 
+    def test_uncertainty_gradients_are_integrated_below_each_chart(self) -> None:
+        styles = (ROOT_DIR / "src" / "styles.css").read_text(encoding="utf-8")
+        self.assertIn("showlegend:false", self.source)
+        self.assertIn("className:'chart-uncertainty-legend'", self.source)
+        self.assertIn("'Highly uncertain predictions'", self.source)
+        self.assertIn("'Highly certain predictions'", self.source)
+        self.assertIn("className:'uncertainty-gradient uncertainty-gradient-high'", self.source)
+        self.assertIn("className:'uncertainty-gradient uncertainty-gradient-low'", self.source)
+        self.assertNotIn("className:'uncertainty-heatmap'", self.source)
+        self.assertIn(".chart-uncertainty-legend", styles)
+        self.assertIn("grid-template-columns:repeat(4,1fr)", styles)
+
     def test_raw_blendshapes_are_batched_as_value_arrays(self) -> None:
         self.assertIn("const RAW_BLENDSHAPE_BATCH_SECONDS = 30;", self.source)
         self.assertIn("BLENDSHAPE_NAMES.map(name => Number(features[name] ?? 0))", self.source)
