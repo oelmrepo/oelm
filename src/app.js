@@ -1,7 +1,87 @@
-﻿import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { createRoot } from 'react-dom/client';
 import { FaceLandmarker, FilesetResolver, DrawingUtils } from '@mediapipe/tasks-vision';
-import { FEATURE_ORDER } from './data/featureOrder.js';
+import { FEATURE_ORDER } from './data/featureOrder.js?v=xgb260-static-seed1729-v1';
+import { addEntropyUncertainty, uncertaintyBarColor } from './uncertainty.mjs?v=uncertainty-6';
+import { aggregateStaticWindow } from './data/featureAggregation.js?v=xgb260-static-seed1729-v1';
+
+const API_REQUEST_TIMEOUT_MS = 5_000;
+const API_RETRY_DELAY_MS = 250;
+
+class ApiTimeoutError extends Error {
+  constructor(url) {
+    super(`Request timed out after ${API_REQUEST_TIMEOUT_MS}ms: ${url}`);
+    this.name = 'ApiTimeoutError';
+    this.retryable = true;
+  }
+}
+
+function wait(ms) {
+  return new Promise(resolve => window.setTimeout(resolve, ms));
+}
+
+async function fetchWithTimeout(url, options = {}, timeoutMs = API_REQUEST_TIMEOUT_MS) {
+  const controller = new AbortController();
+  const timeoutId = window.setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } catch (error) {
+    if (controller.signal.aborted) throw new ApiTimeoutError(String(url));
+    throw error;
+  } finally {
+    window.clearTimeout(timeoutId);
+  }
+}
+
+function isRetryableHttpStatus(status) {
+  return status === 408 || status === 425 || status === 429 || status >= 500;
+}
+
+async function fetchWithRetry(url, options = {}, maxAttempts = 2) {
+  let lastError = null;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      const response = await fetchWithTimeout(url, options);
+      if (!isRetryableHttpStatus(response.status) || attempt === maxAttempts) return response;
+      lastError = new Error(`HTTP ${response.status}: ${url}`);
+    } catch (error) {
+      lastError = error;
+      if (attempt === maxAttempts) throw error;
+    }
+    await wait(API_RETRY_DELAY_MS * attempt + Math.floor(Math.random() * 100));
+  }
+  throw lastError;
+}
+
+function createRequestId() {
+  if (typeof crypto !== 'undefined' && crypto.randomUUID) return crypto.randomUUID();
+  return `${Date.now()}-${Math.random().toString(16).slice(2)}-${Math.random().toString(16).slice(2)}`;
+}
+
+
+async function loadPublicRuntimeConfig() {
+  const config = window.OELM_CONFIG || {};
+  if (config.SUPABASE_URL && config.SUPABASE_KEY && (config.API_BASE_URL || config.HF_SPACE_URL)) return;
+  if (!config.PUBLIC_CONFIG_URL) return;
+
+  try {
+    const response = await fetchWithRetry(config.PUBLIC_CONFIG_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'public_config' }),
+    });
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(payload?.error || `Public configuration ${response.status}`);
+    for (const key of ['SUPABASE_URL', 'SUPABASE_KEY', 'HF_SPACE_URL', 'API_BASE_URL', 'ADMIN_API_URL']) {
+      if (typeof payload?.[key] === 'string' && payload[key]) config[key] = payload[key];
+    }
+    window.OELM_CONFIG = config;
+  } catch (error) {
+    console.error('[Config] Could not load public runtime configuration:', error);
+  }
+}
+
+await loadPublicRuntimeConfig();
 
 
 // ===============================================================
@@ -14,11 +94,16 @@ const API_BASE_URL = window.OELM_CONFIG?.API_BASE_URL || HF_SPACE_URL;
 
 const SUPABASE_URL = window.OELM_CONFIG?.SUPABASE_URL || '';
 const SUPABASE_KEY = window.OELM_CONFIG?.SUPABASE_KEY || '';
+const ADMIN_API_URL = window.OELM_CONFIG?.ADMIN_API_URL || (SUPABASE_URL ? `${SUPABASE_URL}/functions/v1/oelm-admin` : '');
 
 const CAPTURE_FPS    = 5;
 const WINDOW_SECONDS = 10;
 const WINDOW_FRAMES  = CAPTURE_FPS * WINDOW_SECONDS;  // 50
-const MODEL_VERSION  = 'xgb-v1';
+const RAW_BLENDSHAPE_BATCH_SECONDS = 30;
+const RAW_BLENDSHAPE_BATCH_FRAMES = CAPTURE_FPS * RAW_BLENDSHAPE_BATCH_SECONDS;
+const SESSION_STATUS_POLL_MS = 120_000;
+const MODEL_VERSION  = 'xgb260-static-seed1729-v1';
+const FEATURE_SCHEMA = '52-blendshapes-x-mean-std-min-max-median';
 const SINGAPORE_TZ   = 'Asia/Singapore';
 const GAZE_AOI_CONFIG = {
   name: 'Whole screen AOI',
@@ -37,9 +122,9 @@ const GAZE_AOI_CONFIG = {
   partialRatio: 0.4,
 };
 const SHOW_WEBCAM_PANEL = false;
-const SHOW_DEBUG_PANEL = true;
-const ADMIN_USER_ID = window.OELM_CONFIG?.ADMIN_USER_ID || '';
-const ADMIN_PASSWORD = window.OELM_CONFIG?.ADMIN_PASSWORD || '';
+const SHOW_DEBUG_PANEL = false;
+let adminSessionToken = '';
+let participantSessionToken = '';
 const MANUAL_OVERRIDE_TABLE = 'manual_overrides';
 const PAUSE_REFLECTION_AOI_TABLE = 'pause_reflection_aoi';
 const MANUAL_OVERRIDE_CHANGE_THRESHOLD_PERCENT = 20;
@@ -147,8 +232,10 @@ const BLENDSHAPE_NAMES = [
 const LABEL_COLS   = ['Boredom','Engagement','Confusion','Frustration'];
 const LABEL_COLORS = { Boredom:'#6B7280', Engagement:'#10B981', Confusion:'#F59E0B', Frustration:'#EF4444' };
 const LABEL_EMOJIS = { Boredom:'', Engagement:'', Confusion:'', Frustration:'' };
-const LEVEL_LABELS = ['Very Low','Low','High','Very High'];
-const LEVEL_COLORS = ['#334155', '#38BDF8', '#22C55E', '#F97316'];
+const LEVEL_LABELS = ['Low','High'];
+const LEVEL_COLORS = ['#38BDF8', '#F97316'];
+const LEVEL_UNCERTAIN_COLORS = ['#0C4A6E', '#7C2D12'];
+const LEVEL_COUNT = LEVEL_LABELS.length;
 
 const PLOTLY_STATIC_CONFIG = {
   displayModeBar: false,
@@ -205,44 +292,21 @@ function extractBlendshapes(result) {
   const cats = result.faceBlendshapes[0].categories;
   const out = {};
   for (const cat of cats) {
-    out[cat.categoryName] = parseFloat(cat.score.toFixed(5));
+    // Preserve the MediaPipe score used by the training-time aggregator.
+    out[cat.categoryName] = Number(cat.score);
   }
   return out;
 }
 
 // ===============================================================
-// FEATURE_ORDER - 364 keys from feature_order.pkl
+// FEATURE_ORDER - 260 XGB-260 static features in training order
 // ===============================================================
 
 // ===============================================================
 // aggregateWindow()
 // ===============================================================
 function aggregateWindow(frames) {
-  if (!frames.length) return null;
-  const result = {};
-  for (const name of BLENDSHAPE_NAMES) {
-    const vals = frames.map(f => f[name] ?? 0);
-    const n = vals.length;
-    const mean = vals.reduce((s, v) => s + v, 0) / n;
-    const variance = vals.reduce((s, v) => s + (v - mean) ** 2, 0) / n;
-    const std = Math.sqrt(variance);
-    let min = vals[0], max = vals[0];
-    for (const v of vals) { if (v < min) min = v; if (v > max) max = v; }
-    const sorted = [...vals].sort((a, b) => a - b);
-    const mid = n % 2 === 0
-      ? (sorted[n / 2 - 1] + sorted[n / 2]) / 2
-      : sorted[Math.floor(n / 2)];
-    const skew = std === 0 ? 0 : vals.reduce((s, v) => s + ((v - mean) / std) ** 3, 0) / n;
-    const kurt = std === 0 ? 0 : (vals.reduce((s, v) => s + ((v - mean) / std) ** 4, 0) / n) - 3;
-    result[`${name}_mean`]   = parseFloat(mean.toFixed(5));
-    result[`${name}_std`]    = parseFloat(std.toFixed(5));
-    result[`${name}_min`]    = parseFloat(min.toFixed(5));
-    result[`${name}_max`]    = parseFloat(max.toFixed(5));
-    result[`${name}_median`] = parseFloat(mid.toFixed(5));
-    result[`${name}_skew`]   = parseFloat(skew.toFixed(5));
-    result[`${name}_kurt`]   = parseFloat(kurt.toFixed(5));
-  }
-  return result;
+  return aggregateStaticWindow(frames, BLENDSHAPE_NAMES);
 }
 
 function averageLandmark(landmarks, indices) {
@@ -455,6 +519,23 @@ function emptyPauseAOITracker() {
 // ===============================================================
 // Inference client - Hugging Face Space / FastAPI
 // ===============================================================
+function isBinaryPrediction(prediction) {
+  if (!prediction || typeof prediction !== 'object') return false;
+  return LABEL_COLS.every(label => {
+    const result = prediction[label];
+    if (!result || !Number.isInteger(result.label) || result.label < 0 || result.label >= LEVEL_COUNT) return false;
+    if (result.level !== LEVEL_LABELS[result.label]) return false;
+    const probabilities = result.probabilities;
+    if (!probabilities || Object.keys(probabilities).sort().join(',') !== '0,1') return false;
+    const low = Number(probabilities[0]);
+    const high = Number(probabilities[1]);
+    const threshold = Number(result.threshold);
+    return Number.isFinite(low) && Number.isFinite(high) && low >= 0 && low <= 1 && high >= 0 && high <= 1
+      && Math.abs(low + high - 1) <= 0.0001
+      && Number.isFinite(threshold) && threshold > 0 && threshold < 1;
+  });
+}
+
 async function classifyWindow(aggregatedFeatures) {
   if (!API_BASE_URL) {
     console.warn('[API] API_BASE_URL is not set.');
@@ -463,61 +544,28 @@ async function classifyWindow(aggregatedFeatures) {
   const orderedFeatures = {};
   for (const k of FEATURE_ORDER) orderedFeatures[k] = aggregatedFeatures[k] ?? 0;
 
-  // Support both FastAPI (/predict) and HF Gradio Space APIs.
-  const attempts = [
-    {
-      url: `${API_BASE_URL}/predict`,
-      body: { agg_features: orderedFeatures },
-    },
-    {
-      url: `${API_BASE_URL}/api/predict`,
-      body: { agg_features: orderedFeatures },
-    },
-    {
-      url: `${API_BASE_URL}/api/predict`,
-      body: { data: [orderedFeatures] },
-    },
-  ];
-
   try {
-    for (const attempt of attempts) {
-      const res = await fetch(attempt.url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(attempt.body),
-      });
-
-      if (!res.ok) {
-        const text = await res.text();
-        console.warn('[API] HTTP error:', attempt.url, res.status, text.slice(0, 200));
-        continue;
-      }
-
-      const payload = await res.json();
-
-      // FastAPI returns prediction object directly.
-      if (payload && payload.Boredom && payload.Engagement && payload.Confusion && payload.Frustration) {
-        return payload;
-      }
-
-      // Some Gradio variants return { data: [predictionObject] }.
-      if (
-        payload &&
-        Array.isArray(payload.data) &&
-        payload.data[0] &&
-        payload.data[0].Boredom &&
-        payload.data[0].Engagement &&
-        payload.data[0].Confusion &&
-        payload.data[0].Frustration
-      ) {
-        return payload.data[0];
-      }
-
-      // If response shape differs, keep trying fallbacks.
-      console.warn('[API] Unexpected response shape from', attempt.url, payload);
+    const url = `${API_BASE_URL.replace(/\/$/, '')}/predict-binary`;
+    const res = await fetchWithRetry(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        model_version: MODEL_VERSION,
+        feature_schema: FEATURE_SCHEMA,
+        agg_features: orderedFeatures,
+      }),
+    });
+    if (!res.ok) {
+      const text = await res.text();
+      console.warn('[API] HTTP error:', url, res.status, text.slice(0, 200));
+      return null;
     }
-
-    return null;
+    const payload = await res.json();
+    if (!isBinaryPrediction(payload)) {
+      console.warn('[API] Rejected non-binary prediction from', url);
+      return null;
+    }
+    return addEntropyUncertainty(payload, LABEL_COLS);
   } catch (err) {
     console.error('[API] classify error:', err);
     return null;
@@ -535,7 +583,8 @@ async function sbRequest(table, method, body, params, options = {}) {
   const preferHeader = options.prefer
     ? `${options.prefer},return=representation`
     : 'return=representation';
-  const res = await fetch(url, {
+  const requestFetch = method === 'GET' || options.retry ? fetchWithRetry : fetchWithTimeout;
+  const res = await requestFetch(url, {
     method,
     headers: {
       'Content-Type': 'application/json',
@@ -548,12 +597,292 @@ async function sbRequest(table, method, body, params, options = {}) {
   });
   if (!res.ok) {
     const t = await res.text();
-    throw new Error(`Supabase ${res.status}: ${t.slice(0, 200)}`);
+    const error = new Error(`Supabase ${res.status}: ${t.slice(0, 200)}`);
+    error.status = res.status;
+    error.terminal = res.status === 423 || /SESSION_LOCKED|session is locked/i.test(t);
+    throw error;
   }
   if (res.status === 204) return null;
   const contentType = res.headers.get('content-type') || '';
   if (!contentType.includes('application/json')) return null;
   return res.json();
+}
+
+const RELIABILITY_DB_NAME = 'oelm-reliability';
+const RELIABILITY_STORE_NAME = 'request-outbox';
+const RELIABILITY_DB_VERSION = 1;
+let reliabilityDbPromise = null;
+let outboxFlushPromise = null;
+
+function openReliabilityDb() {
+  if (!('indexedDB' in window)) return Promise.reject(new Error('IndexedDB is unavailable'));
+  if (reliabilityDbPromise) return reliabilityDbPromise;
+  reliabilityDbPromise = new Promise((resolve, reject) => {
+    const request = window.indexedDB.open(RELIABILITY_DB_NAME, RELIABILITY_DB_VERSION);
+    request.onupgradeneeded = () => {
+      const db = request.result;
+      if (!db.objectStoreNames.contains(RELIABILITY_STORE_NAME)) {
+        db.createObjectStore(RELIABILITY_STORE_NAME, { keyPath: 'outbox_id' });
+      }
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error || new Error('Could not open reliability outbox'));
+  });
+  return reliabilityDbPromise;
+}
+
+async function withOutboxStore(mode, operation) {
+  const db = await openReliabilityDb();
+  return new Promise((resolve, reject) => {
+    const transaction = db.transaction(RELIABILITY_STORE_NAME, mode);
+    const store = transaction.objectStore(RELIABILITY_STORE_NAME);
+    let result;
+    try {
+      result = operation(store);
+    } catch (error) {
+      reject(error);
+      return;
+    }
+    transaction.oncomplete = () => resolve(result?.result);
+    transaction.onerror = () => reject(transaction.error || new Error('Reliability outbox transaction failed'));
+    transaction.onabort = () => reject(transaction.error || new Error('Reliability outbox transaction aborted'));
+  });
+}
+
+function outboxPut(item) {
+  return withOutboxStore('readwrite', store => store.put(item));
+}
+
+function outboxDelete(outboxId) {
+  return withOutboxStore('readwrite', store => store.delete(outboxId));
+}
+
+function outboxGetAll() {
+  return withOutboxStore('readonly', store => store.getAll());
+}
+
+function readableRequestError(error) {
+  const message = error?.message || String(error || 'Unknown request error');
+  return message.slice(0, 500);
+}
+
+function deliveryEventItem({ requestId, sessionId, userId, cohortId, pauseNumber, source, status, attempts, error }) {
+  const now = new Date().toISOString();
+  return {
+    outbox_id: `delivery-event:${requestId}:${status}`,
+    kind: 'delivery_event',
+    request_id: requestId,
+    table: 'prediction_delivery_events',
+    params: { on_conflict: 'request_id' },
+    prefer: 'resolution=merge-duplicates',
+    attempts: 0,
+    next_attempt_at: 0,
+    payload: {
+      request_id: requestId,
+      session_id: sessionId || null,
+      participant_id: userId || null,
+      cohort_id: cohortId || null,
+      pause_and_reflect_number: pauseNumber ?? null,
+      event_source: source,
+      delivery_status: status,
+      attempt_count: attempts,
+      error_message: readableRequestError(error),
+      last_attempt_at: now,
+    },
+  };
+}
+
+async function deliverOutboxItem(item) {
+  const nextAttempt = Number(item.attempts || 0) + 1;
+  const payload = { ...item.payload };
+  if (item.kind === 'prediction') {
+    payload.delivery_status = nextAttempt === 1 ? 'saved' : 'recovered';
+    payload.delivery_attempts = nextAttempt;
+  }
+  await sbRequest(item.table, 'POST', payload, item.params || null, {
+    prefer: item.prefer || undefined,
+  });
+  return { nextAttempt, payload };
+}
+
+async function flushReliabilityOutbox() {
+  if (outboxFlushPromise) return outboxFlushPromise;
+  outboxFlushPromise = (async () => {
+    const items = await outboxGetAll();
+    const now = Date.now();
+    for (const item of items) {
+      if (Number(item.next_attempt_at || 0) > now) continue;
+      try {
+        const delivered = await deliverOutboxItem(item);
+        await outboxDelete(item.outbox_id);
+        if (item.kind === 'prediction' && delivered.nextAttempt > 1) {
+          // A recovered request must be the terminal audit state. Remove any
+          // still-queued failure event so it cannot later overwrite recovery.
+          await outboxDelete(`delivery-event:${item.request_id}:failed`);
+          await outboxPut(deliveryEventItem({
+            requestId: item.request_id,
+            sessionId: item.payload.session_id,
+            userId: item.payload.participant_id,
+            cohortId: item.payload.cohort_id,
+            pauseNumber: item.payload.pause_and_reflect_number,
+            source: 'supabase',
+            status: 'recovered',
+            attempts: delivered.nextAttempt,
+            error: item.last_error || 'Recovered after a previous delivery failure',
+          }));
+        }
+      } catch (error) {
+        if (isSessionLockedError(error)) {
+          // A class lock is permanent. Drop stale queued data instead of
+          // retrying it after the instructor has ended data collection.
+          await outboxDelete(item.outbox_id);
+          continue;
+        }
+        const attempts = Number(item.attempts || 0) + 1;
+        const retryDelayMs = Math.min(300_000, 2_000 * (2 ** Math.min(attempts - 1, 7)));
+        await outboxPut({
+          ...item,
+          attempts,
+          last_error: readableRequestError(error),
+          next_attempt_at: Date.now() + retryDelayMs,
+        });
+        if (item.kind === 'prediction' && attempts === 1) {
+          await outboxPut(deliveryEventItem({
+            requestId: item.request_id,
+            sessionId: item.payload.session_id,
+            userId: item.payload.participant_id,
+            cohortId: item.payload.cohort_id,
+            pauseNumber: item.payload.pause_and_reflect_number,
+            source: 'supabase',
+            status: 'failed',
+            attempts,
+            error,
+          }));
+        }
+      }
+    }
+  })()
+    .catch(error => console.warn('[Reliability] Could not flush request outbox:', error))
+    .finally(() => { outboxFlushPromise = null; });
+  return outboxFlushPromise;
+}
+
+async function queueReliabilityItem(item) {
+  try {
+    await outboxPut(item);
+    void flushReliabilityOutbox();
+  } catch (error) {
+    // IndexedDB can be unavailable in restricted/private browser contexts. Keep
+    // the live session running and make one direct attempt without surfacing UI.
+    console.warn('[Reliability] Browser outbox unavailable:', error);
+    try {
+      await deliverOutboxItem(item);
+    } catch (deliveryError) {
+      console.warn('[Reliability] Direct fallback delivery failed:', deliveryError);
+    }
+  }
+}
+
+function queueDeliveryEvent(details) {
+  return queueReliabilityItem(deliveryEventItem(details));
+}
+
+window.addEventListener('online', () => { void flushReliabilityOutbox(); });
+window.setInterval(() => { void flushReliabilityOutbox(); }, 5_000);
+
+async function validateCohortAccessCode(accessCode) {
+  const rows = await sbRequest('rpc/validate_cohort_access_code', 'POST', {
+    p_access_code: accessCode,
+  }, null, { retry: true });
+  const row = Array.isArray(rows) ? rows[0] : rows;
+  return row?.cohort_id ? normalizeCohortRow(row) : null;
+}
+
+async function adminRequest(action, payload = {}, token = adminSessionToken) {
+  if (!ADMIN_API_URL || !SUPABASE_KEY) throw new Error('Administrator API is not configured.');
+  const requestFetch = ['participant_login', 'list_cohorts', 'overview'].includes(action)
+    ? fetchWithRetry
+    : fetchWithTimeout;
+  const res = await requestFetch(ADMIN_API_URL, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      apikey: SUPABASE_KEY,
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
+    body: JSON.stringify({ action, ...payload }),
+  });
+  const response = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(response?.error || `Administrator API ${res.status}`);
+  return response;
+}
+
+async function participantRequest(action, payload = {}, token = participantSessionToken) {
+  if (!ADMIN_API_URL || !SUPABASE_KEY || !token) {
+    throw new Error('Participant data API is not configured.');
+  }
+  // Participant writes carry an idempotent batch ID, so one bounded retry is
+  // safe if the response is lost or the service is temporarily unavailable.
+  const res = await fetchWithRetry(ADMIN_API_URL, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      apikey: SUPABASE_KEY,
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({ action, ...payload }),
+  });
+  const response = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const error = new Error(response?.error || `Participant data API ${res.status}`);
+    error.status = res.status;
+    error.code = response?.code || '';
+    error.terminal = res.status === 423 || response?.code === 'SESSION_LOCKED';
+    throw error;
+  }
+  return response;
+}
+
+function isSessionLockedError(error) {
+  return Boolean(
+    error?.terminal ||
+    error?.status === 423 ||
+    error?.code === 'SESSION_LOCKED' ||
+    /SESSION_LOCKED|session is locked|class has ended/i.test(String(error?.message || error || ''))
+  );
+}
+
+function restorePredictionHistory(rows) {
+  return (Array.isArray(rows) ? rows : []).map((stored, index) => {
+    const labels = stored?.labels && typeof stored.labels === 'object' ? stored.labels : {};
+    const segmentId = Number(stored?.segment_id || stored?.pause_and_reflect_number || 1);
+    const predictedAt = stored?.predicted_at || new Date().toISOString();
+    const row = {
+      predicted_at: predictedAt,
+      active_elapsed_ms: Number(stored?.active_elapsed_ms) || ((index + 1) * WINDOW_SECONDS * 1000),
+      segment_id: segmentId,
+      pause_and_reflect_number: segmentId,
+      segment_start_ts: Number(stored?.segment_start_ts) || new Date(predictedAt).getTime(),
+    };
+    for (const label of LABEL_COLS) {
+      const value = Number(labels[label]);
+      if (value === 0 || value === 1) row[label] = value;
+    }
+    return row;
+  }).filter(row => LABEL_COLS.some(label => row[label] === 0 || row[label] === 1));
+}
+
+async function saveRawBlendshapeBatch(values, startedAt, endedAt, batchId, token = participantSessionToken) {
+  if (!values.length) return null;
+  return participantRequest('save_blendshape_batch', {
+    started_at: new Date(startedAt).toISOString(),
+    ended_at: new Date(endedAt).toISOString(),
+    batch_id: batchId,
+    capture_fps: CAPTURE_FPS,
+    // Values always follow the fixed BLENDSHAPE_NAMES order in this source.
+    // Names are intentionally not repeated in every stored batch.
+    values,
+  }, token);
 }
 
 function normalizeCohortRow(row) {
@@ -564,6 +893,7 @@ function normalizeCohortRow(row) {
     activity_type: row.activity_type,
     type: row.activity_type,
     description: row.task_description || '',
+    active: row.active !== false,
   };
 }
 
@@ -583,8 +913,20 @@ async function createSession(label = '', cohortId = '', userId = '', activityTyp
   return data?.[0]?.session_id ?? data?.[0]?.id ?? null;
 }
 
-async function insertPrediction(sessionUuid, userId, prediction, aggFeatures, pauseAndReflectNumber, cohortId = '', activityType = '') {
-  if (!sessionUuid) return;
+async function insertPrediction(
+  sessionUuid,
+  userId,
+  prediction,
+  aggFeatures,
+  pauseAndReflectNumber,
+  cohortId = '',
+  activityType = '',
+  timing = {},
+  requestId = createRequestId(),
+) {
+  if (!sessionUuid) throw new Error('No authenticated session is available for the prediction save.');
+  if (!SUPABASE_URL || !SUPABASE_KEY) throw new Error('Supabase is not configured for the prediction save.');
+  if (!isBinaryPrediction(prediction)) throw new Error('A non-binary prediction cannot be saved.');
   const labelsFlat = {}, probsFlat = {};
   let maxConf = 0;
   for (const lbl of LABEL_COLS) {
@@ -595,6 +937,7 @@ async function insertPrediction(sessionUuid, userId, prediction, aggFeatures, pa
     if (conf > maxConf) maxConf = conf;
   }
   const payload = {
+    request_id: requestId,
     session_id: sessionUuid,
     participant_id: userId || null,
     cohort_id: cohortId || null,
@@ -603,37 +946,44 @@ async function insertPrediction(sessionUuid, userId, prediction, aggFeatures, pa
     label: JSON.stringify(labelsFlat),
     confidence: parseFloat(maxConf.toFixed(5)),
     probabilities: probsFlat,
-    model_version: MODEL_VERSION,
+    model_version: prediction.model_version || MODEL_VERSION,
     raw_data: aggFeatures ?? null,
+    active_elapsed_ms: Number.isFinite(timing.active_elapsed_ms) ? Math.round(timing.active_elapsed_ms) : null,
+    segment_id: Number.isFinite(timing.segment_id) ? timing.segment_id : pauseAndReflectNumber ?? null,
+    segment_start_ts: Number.isFinite(timing.segment_start_ts)
+      ? new Date(timing.segment_start_ts).toISOString()
+      : null,
+    delivery_status: 'pending',
+    delivery_attempts: 0,
   };
-  await sbRequest('emotion_predictions', 'POST', payload);
+  await queueReliabilityItem({
+    outbox_id: `prediction:${requestId}`,
+    kind: 'prediction',
+    request_id: requestId,
+    table: 'emotion_predictions',
+    params: { on_conflict: 'request_id' },
+    // Ignore a duplicate if the first insert reached Supabase but its response
+    // was lost. This needs only the existing insert permission, not table-wide
+    // update permission.
+    prefer: 'resolution=ignore-duplicates',
+    attempts: 0,
+    next_attempt_at: 0,
+    payload,
+  });
 }
 
-async function savePauseReflectionAOI(metric) {
+async function queuePauseReflectionAOI(metric) {
   if (!metric?.session_id || !metric?.pause_and_reflect_number) return;
-  await sbRequest(
-    PAUSE_REFLECTION_AOI_TABLE,
-    'POST',
-    metric,
-    { on_conflict: 'session_id,pause_and_reflect_number' },
-    { prefer: 'resolution=merge-duplicates' },
-  );
-}
-
-async function savePauseReflectionAOIWithRetry(metric, maxAttempts = 3) {
-  let lastError = null;
-  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-    try {
-      await savePauseReflectionAOI(metric);
-      return;
-    } catch (error) {
-      lastError = error;
-      if (attempt < maxAttempts) {
-        await new Promise(resolve => window.setTimeout(resolve, 400 * (2 ** (attempt - 1))));
-      }
-    }
-  }
-  throw lastError;
+  await queueReliabilityItem({
+    outbox_id: `pause-aoi:${metric.session_id}:${metric.pause_and_reflect_number}`,
+    kind: 'pause_aoi',
+    table: PAUSE_REFLECTION_AOI_TABLE,
+    params: { on_conflict: 'session_id,pause_and_reflect_number' },
+    prefer: 'resolution=merge-duplicates',
+    attempts: 0,
+    next_attempt_at: 0,
+    payload: metric,
+  });
 }
 
 // -- Save manual override to Supabase ---------------------------
@@ -670,7 +1020,7 @@ async function saveManualOverride(
     pause_and_reflect_number: pauseAndReflectNumber ?? null,
     bucket_label:        bucketLabel,
     label_col:           labelCol,
-    level_percentages:   levelPercentages,  // array [veryLow%, low%, high%, veryHigh%]
+    level_percentages:   levelPercentages,  // array [low%, high%]
     original_predictions: originalPredictions,
     is_major_change:     isMajorChange,
     is_minor_change:     isMinorChange,
@@ -730,23 +1080,17 @@ async function getManualOverrides(sessionUuid, cohortId) {
 }
 
 async function fetchCohorts() {
-  const rows = await sbRequest('login_credentials', 'GET', null, {
-    select: 'cohort_id,access_code,created_at,activity_type,task_description,active',
-    order: 'created_at.desc',
-    limit: '500',
-  }) || [];
+  const response = await adminRequest('list_cohorts');
+  const rows = response?.cohorts || [];
   return rows.map(normalizeCohortRow);
 }
 
 async function createCohortCredential(group) {
-  return sbRequest('login_credentials', 'POST', {
-    cohort_id: group.id,
-    access_code: group.access_code,
-    created_at: group.created_at,
-    activity_type: group.activity_type,
-    task_description: group.description,
-    active: true,
-  });
+  return adminRequest('create_cohort', { cohort: group });
+}
+
+async function lockCohortSessions(cohortId) {
+  return adminRequest('lock_cohort', { cohort_id: cohortId });
 }
 
 async function getManualOverrideCount(sessionUuid, cohortId, userId) {
@@ -764,34 +1108,11 @@ async function getManualOverrideCount(sessionUuid, cohortId, userId) {
 }
 
 async function fetchAdminSessionOverview() {
-  const sessions = await sbRequest('sessions', 'GET', null, {
-    select: 'id,session_id,label,created_at,cohort_id,activity_type,participant_id',
-    order: 'created_at.desc',
-    limit: '500',
-  }) || [];
-
-  const predictionRows = await sbRequest('emotion_predictions', 'GET', null, {
-    select: 'session_id,participant_id,cohort_id,activity_type,pause_and_reflect_number,predicted_at',
-    order: 'predicted_at.desc',
-    limit: '20000',
-  }) || [];
-
-  const overrideRows = await sbRequest(MANUAL_OVERRIDE_TABLE, 'GET', null, {
-    select: 'session_id,cohort_id,participant_id,pause_and_reflect_number,bucket_label,label_col,is_minor_change,is_major_change,words_edited,justification,overridden_at,status',
-    order: 'overridden_at.desc',
-    limit: '10000',
-  }) || [];
-
-  let aoiRows = [];
-  try {
-    aoiRows = await sbRequest(PAUSE_REFLECTION_AOI_TABLE, 'GET', null, {
-      select: 'session_id,cohort_id,participant_id,pause_and_reflect_number,total_pause_ms,inside_aoi_ms,aoi_percent,valid_gaze_frames,total_gaze_frames,paused_at,resumed_at',
-      order: 'paused_at.desc',
-      limit: '10000',
-    }) || [];
-  } catch (error) {
-    console.warn('[Supabase] Pause/reflection AOI metrics are unavailable:', error);
-  }
+  const response = await adminRequest('overview');
+  const sessions = response?.sessions || [];
+  const predictionRows = response?.predictions || [];
+  const overrideRows = response?.overrides || [];
+  const aoiRows = response?.aoi || [];
 
   const defaultEditMetrics = () => ({
     manual_override_count: 0,
@@ -824,6 +1145,8 @@ async function fetchAdminSessionOverview() {
       cohort_id: row.cohort_id || 'unassigned',
       activity_type: row.activity_type || '',
       participant_id: row.participant_id || '',
+      status: row.status || 'active',
+      locked_at: row.locked_at || null,
     };
   }
 
@@ -1090,8 +1413,10 @@ function TimelineChart({ history, visibleLabels }) {
       },
       yaxis: {
         fixedrange: true,
-        range:[-0.5,3.5], tickmode:'array', tickvals:[0,1,2,3],
-        ticktext:['Very Low','Low','High','Very High'],
+        range:[-0.5,LEVEL_COUNT - 0.5],
+        tickmode:'array',
+        tickvals:LEVEL_LABELS.map((_, index) => index),
+        ticktext:LEVEL_LABELS,
         showgrid:true, gridcolor:'rgba(80,80,100,0.2)', color:'#aaa',
         automargin:true,
         showline:true,
@@ -1126,10 +1451,10 @@ function TimelineChart({ history, visibleLabels }) {
 function computeOverallLevelPercentages(history) {
   const result = {};
   for (const label of LABEL_COLS) {
-    const counts = [0, 0, 0, 0];
+    const counts = Array(LEVEL_COUNT).fill(0);
     for (const row of history) {
       const level = row[label];
-      if (level !== undefined && level !== null && level >= 0 && level < 4) counts[level] += 1;
+      if (level !== undefined && level !== null && level >= 0 && level < LEVEL_COUNT) counts[level] += 1;
     }
     const total = counts.reduce((s, x) => s + x, 0) || 0;
     result[label] = counts.map(c => total ? +(c / total * 100).toFixed(0) : 0);
@@ -1150,6 +1475,8 @@ function OverallSplitChart({ history }) {
       marker: { color: LEVEL_COLORS[li] },
       text: LABEL_COLS.map(lbl => { const pct = levelPercentages[lbl][li]; return pct > 0 ? `${pct}%` : ''; }),
       textposition: 'inside',
+      insidetextanchor: 'middle',
+      textfont: { color: '#0b1220', size: 11 },
       hovertemplate: `<b>%{x}</b><br>${lvl}: %{y}%<extra></extra>`,
     }));
     Plotly.react(divRef.current, traces, {
@@ -1175,17 +1502,23 @@ function bucketLevelPercentages(history, label, bucketMinutes = 5, editableSegme
       ts: new Date(r.predicted_at).getTime(),
       segmentStartTs: Number.isFinite(r.segment_start_ts) ? r.segment_start_ts : null,
       level: r[label],
+      certainty: Number(r.certainty?.[label]),
+      uncertain: r.uncertain?.[label],
       segmentId: Number.isFinite(r.segment_id) ? r.segment_id : 1,
     }))
     .filter(r => r.level !== undefined && r.level !== null && !isNaN(r.ts));
   if (!rawRows.length) {
     return {
       labels: [],
-      percentagesPerLevel: [[], [], [], []],
+      percentagesPerLevel: Array.from({ length: LEVEL_COUNT }, () => []),
       bucketKeys: [],
       editableMask: [],
       bucketDurationMs: [],
       visibleMask: [],
+      uncertainCounts: [],
+      predictionCounts: [],
+      uncertainRates: [],
+      averageCertainties: [],
     };
   }
 
@@ -1206,6 +1539,7 @@ function bucketLevelPercentages(history, label, bucketMinutes = 5, editableSegme
   const bucketDurationMs = [];
   const visibleMask = [];
   const counts = [];
+  const uncertaintyStats = [];
 
   uniqueSegmentIds.forEach((segmentId, segIdx) => {
     const segmentRows = rawRows.filter(r => r.segmentId === segmentId).sort((a, b) => a.ts - b.ts);
@@ -1224,9 +1558,16 @@ function bucketLevelPercentages(history, label, bucketMinutes = 5, editableSegme
     const localBucketCount = dedupedBoundaries.length - 1;
     if (localBucketCount < 1) return;
 
-    const localCounts = Array.from({ length: localBucketCount }, () => [0, 0, 0, 0]);
+    const localCounts = Array.from(
+      { length: localBucketCount },
+      () => Array(LEVEL_COUNT).fill(0),
+    );
+    const localUncertaintyStats = Array.from(
+      { length: localBucketCount },
+      () => ({ uncertain: 0, predictions: 0, certaintyTotal: 0 }),
+    );
     for (const r of segmentRows) {
-      if (r.level < 0 || r.level >= 4) continue;
+      if (r.level < 0 || r.level >= LEVEL_COUNT) continue;
       let idx = localBucketCount - 1;
       for (let i = 0; i < localBucketCount; i++) {
         if (r.ts >= dedupedBoundaries[i] && r.ts < dedupedBoundaries[i + 1]) {
@@ -1236,6 +1577,11 @@ function bucketLevelPercentages(history, label, bucketMinutes = 5, editableSegme
       }
       if (r.ts === dedupedBoundaries[localBucketCount]) idx = localBucketCount - 1;
       localCounts[idx][r.level] += 1;
+      if (Number.isFinite(r.certainty) && typeof r.uncertain === 'boolean') {
+        localUncertaintyStats[idx].predictions += 1;
+        localUncertaintyStats[idx].certaintyTotal += r.certainty;
+        if (r.uncertain) localUncertaintyStats[idx].uncertain += 1;
+      }
     }
 
     for (let i = 0; i < localBucketCount; i++) {
@@ -1248,24 +1594,44 @@ function bucketLevelPercentages(history, label, bucketMinutes = 5, editableSegme
       bucketDurationMs.push(durationMs);
       visibleMask.push(durationMs >= LABEL_SPLIT_MIN_BUCKET_MS);
       counts.push(localCounts[i]);
+      uncertaintyStats.push(localUncertaintyStats[i]);
     }
   });
 
-  const percentagesPerLevel = [[], [], [], []];
+  const percentagesPerLevel = Array.from({ length: LEVEL_COUNT }, () => []);
   for (const c of counts) {
     const total = c.reduce((s, x) => s + x, 0) || 0;
-    for (let i = 0; i < 4; i++) percentagesPerLevel[i].push(total ? +(c[i] / total * 100).toFixed(0) : 0);
+    for (let i = 0; i < LEVEL_COUNT; i++) percentagesPerLevel[i].push(total ? +(c[i] / total * 100).toFixed(0) : 0);
   }
-  return { labels, percentagesPerLevel, bucketKeys, editableMask, bucketDurationMs, visibleMask };
+  const uncertainCounts = uncertaintyStats.map(stat => stat.uncertain);
+  const predictionCounts = uncertaintyStats.map(stat => stat.predictions);
+  const uncertainRates = uncertaintyStats.map(stat => (
+    stat.predictions ? stat.uncertain / stat.predictions : null
+  ));
+  const averageCertainties = uncertaintyStats.map(stat => (
+    stat.predictions ? stat.certaintyTotal / stat.predictions : null
+  ));
+  return {
+    labels,
+    percentagesPerLevel,
+    bucketKeys,
+    editableMask,
+    bucketDurationMs,
+    visibleMask,
+    uncertainCounts,
+    predictionCounts,
+    uncertainRates,
+    averageCertainties,
+  };
 }
 
 // ===============================================================
 // BAR EDIT PANEL - shown on bar click
 // ===============================================================
 function BarEditPanel({ label, bucketLabel, bucketKey, initialValues, currentValues, onSave, onClose, sessionId, cohortId, pauseAndReflectNumber, requireTextJustification, userId }) {
-  // initialValues: array of 4 numbers summing to 100 (original AI prediction)
+  // initialValues: one percentage per binary level, summing to 100.
   const getStartValues = () => {
-    if (Array.isArray(currentValues) && currentValues.length === 4) return [...currentValues];
+    if (Array.isArray(currentValues) && currentValues.length === LEVEL_COUNT) return [...currentValues];
     return [...initialValues];
   };
   const [vals, setVals] = useState(getStartValues);
@@ -1299,18 +1665,19 @@ function BarEditPanel({ label, bucketLabel, bucketKey, initialValues, currentVal
     const remainder = 100 - clamped;
     if (otherSum === 0) {
       // Spread evenly
-      const share = Math.round(remainder / 3);
+      const share = Math.round(remainder / Math.max(1, LEVEL_COUNT - 1));
       let leftover = remainder;
-      for (let i = 0; i < 4; i++) {
+      const otherIdxs = LEVEL_LABELS.map((_, i) => i).filter(i => i !== idx);
+      for (let i = 0; i < LEVEL_COUNT; i++) {
         if (i === idx) continue;
         if (leftover <= 0) { next[i] = 0; continue; }
-        const v = i === [0,1,2,3].filter(x=>x!==idx).slice(-1)[0] ? leftover : share;
+        const v = i === otherIdxs[otherIdxs.length - 1] ? leftover : share;
         next[i] = Math.min(v, leftover);
         leftover -= next[i];
       }
     } else {
       let assigned = 0;
-      const otherIdxs = [0,1,2,3].filter(i => i !== idx);
+      const otherIdxs = LEVEL_LABELS.map((_, i) => i).filter(i => i !== idx);
       for (let j = 0; j < otherIdxs.length; j++) {
         const i = otherIdxs[j];
         if (j === otherIdxs.length - 1) {
@@ -1466,7 +1833,7 @@ function LabelSplitCharts({ history, sessionId, cohortId, overrides, setOverride
     base.bucketKeys.forEach((bucketKey, bi) => {
       const key = `${label}:${bucketKey}`;
       if (overrides[key]) {
-        for (let li = 0; li < 4; li++) ppl[li][bi] = overrides[key][li];
+        for (let li = 0; li < LEVEL_COUNT; li++) ppl[li][bi] = overrides[key][li];
       }
     });
     return { ...base, percentagesPerLevel: ppl };
@@ -1475,7 +1842,17 @@ function LabelSplitCharts({ history, sessionId, cohortId, overrides, setOverride
   function renderChart(label, idx, chartData) {
     const div = chartRefs.current[idx];
     if (!div) return;
-    const { labels, percentagesPerLevel, editableMask, bucketDurationMs, visibleMask } = chartData;
+    const {
+      labels,
+      percentagesPerLevel,
+      editableMask,
+      bucketDurationMs,
+      visibleMask,
+      uncertainCounts,
+      predictionCounts,
+      uncertainRates,
+      averageCertainties,
+    } = chartData;
     if (!labels.length) { Plotly.purge?.(div); return; }
 
     const durationUnit = 5 * 60 * 1000;
@@ -1513,27 +1890,42 @@ function LabelSplitCharts({ history, sessionId, cohortId, overrides, setOverride
       x: xPositions,
       y: labels.map((lbl, bi) => (visibleMask?.[bi] ? percentagesPerLevel[li][bi] : null)),
       width: normalizedWidths.map(w => w * 0.92),
-      customdata: labels,
+      customdata: labels.map((bucketLabel, bi) => [
+        bucketLabel,
+        uncertainCounts[bi],
+        predictionCounts[bi],
+        uncertainRates[bi] === null ? null : uncertainRates[bi] * 100,
+        averageCertainties[bi] === null ? null : averageCertainties[bi] * 100,
+      ]),
       name: lvl, type: 'bar',
       marker: {
-        color: LEVEL_COLORS[li],
-        line: { color: 'rgba(0,0,0,0)', width: 0 },
-        opacity: labels.map((lbl, bi) => {
-          if (!visibleMask?.[bi]) return 0;
-          return 1;
-        }),
+        color: labels.map((lbl, bi) => uncertaintyBarColor(
+          LEVEL_UNCERTAIN_COLORS[li],
+          LEVEL_COLORS[li],
+          label,
+          visibleMask?.[bi] ? uncertainRates[bi] : null,
+        )),
+        line: { color: 'rgba(226,232,240,0.28)', width: 0.7 },
+        opacity: 1,
       },
-      text: labels.map((lbl, bi) => (visibleMask?.[bi] ? `${percentagesPerLevel[li][bi]}%` : '')),
-      textposition: 'auto',
-      textfont: {
-        color: (li === 1 || li === 3) ? '#0b1220' : '#f8fafc',
-        size: 10,
-      },
-      hovertemplate: `<b>${label} - ${lvl}</b><br>%{customdata}: %{y}%<extra></extra>`,
+      text: labels.map((_, bi) => {
+        const pct = percentagesPerLevel[li][bi];
+        return visibleMask?.[bi] && pct > 0 ? `${pct}%` : '';
+      }),
+      textposition: 'inside',
+      insidetextanchor: 'middle',
+      textangle: 0,
+      constraintext: 'inside',
+      textfont: { color: '#f8fafc', size: 11 },
+      hovertemplate:
+        `<b>${label} - ${lvl}</b><br>`
+        + `%{customdata[0]}: %{y:.0f}%<br>`
+        + `<b>%{customdata[1]} of %{customdata[2]} predictions were uncertain</b>`
+        + `<extra></extra>`,
     }));
 
     Plotly.react(div, traces, {
-      margin:{l:82,r:10,t:30,b:60}, height:220,
+      margin:{l:82,r:10,t:30,b:60}, height:250,
       paper_bgcolor:'rgba(0,0,0,0)', plot_bgcolor:'rgba(0,0,0,0)',
       barmode:'stack',
       xaxis:{
@@ -1548,8 +1940,9 @@ function LabelSplitCharts({ history, sessionId, cohortId, overrides, setOverride
       },
       yaxis:{ fixedrange:true, range:[0,100], ticksuffix:'%', showline:true, linecolor:'#666', linewidth:2, gridcolor:'rgba(80,80,100,0.2)', color:'#aaa', automargin:true, title:{text:'Percentage of Time (%)',font:{size:11,color:'#ccc'},standoff:16} },
       font:{size:11, color:'#ccc'},
-      legend:{ itemclick:false, itemdoubleclick:false },
+      showlegend:false,
       annotations: lockAnnotations,
+      uniformtext: { minsize: 10, mode: 'hide' },
       dragmode:false,
     }, PLOTLY_EDIT_CONFIG);
 
@@ -1608,6 +2001,26 @@ function LabelSplitCharts({ history, sessionId, cohortId, overrides, setOverride
                 cursor: canEdit ? 'pointer' : 'default',
               },
             }),
+            e('div', {
+              className:'chart-uncertainty-legend',
+              role:'img',
+              'aria-label':`${label} bar colours from highly uncertain predictions to highly certain predictions`,
+            },
+              e('div', { className:'chart-uncertainty-legend-labels' },
+                e('span', null, 'Highly uncertain predictions'),
+                e('span', null, 'Q3'),
+                e('span', null, 'Q2'),
+                e('span', null, 'Highly certain predictions'),
+              ),
+              e('div', { className:'chart-uncertainty-legend-row' },
+                e('span', null, 'High'),
+                e('div', { className:'uncertainty-gradient uncertainty-gradient-high' }),
+              ),
+              e('div', { className:'chart-uncertainty-legend-row' },
+                e('span', null, 'Low'),
+                e('div', { className:'uncertainty-gradient uncertainty-gradient-low' }),
+              ),
+            ),
           ),
           // Edit overlay - positioned above the card
           isEditing ? e('div', {
@@ -1644,6 +2057,8 @@ function App() {
   const [userId,       setUserId]       = useState('');
   const [cohortAccessCodeInput, setCohortAccessCodeInput] = useState('');
   const [authError,    setAuthError]    = useState('');
+  const [resumeNotice, setResumeNotice] = useState('');
+  const [resumePending, setResumePending] = useState(false);
   const [authReady,    setAuthReady]    = useState(false);
   const [isAdminMode,  setIsAdminMode]  = useState(false);
   const [cohortIds, setCohorts] = useState([]);
@@ -1654,6 +2069,7 @@ function App() {
   const [adminInfoMsg, setAdminInfoMsg] = useState('');
   const [adminError,   setAdminError]   = useState('');
   const [adminLoading, setAdminLoading] = useState(false);
+  const [lockingCohortId, setLockingCohortId] = useState(null);
   const [adminSessions, setAdminSessions] = useState([]);
   const [selectedAdminCohortId, setSelectedAdminCohortId] = useState(null);
   const [adminTextModal, setAdminTextModal] = useState(null);
@@ -1684,6 +2100,9 @@ function App() {
   const landmarkerRef= useRef(null);
   const streamRef    = useRef(null);
   const frameBuffer  = useRef([]);
+  const rawBlendshapeBatchRef = useRef([]);
+  const rawBatchStartedAtRef = useRef(null);
+  const rawUploadChainRef = useRef(Promise.resolve());
   const gazeBuffer   = useRef([]);
   const pauseAOIRef  = useRef(emptyPauseAOITracker());
   const currentGazeAOIRef = useRef(null);
@@ -1697,6 +2116,7 @@ function App() {
   });
   const throttleRef  = useRef(0);
   const processingGenerationRef = useRef(0);
+  const sessionLockedRef = useRef(false);
   const runningRef   = useRef(false);
   const pausedRef    = useRef(false);
   const rafRef       = useRef(null);
@@ -1761,10 +2181,6 @@ function App() {
       setAdminError('Could not load login credentials: ' + String(e));
     }
   }, []);
-
-  useEffect(() => {
-    refreshSessionGroups();
-  }, [refreshSessionGroups]);
 
   useEffect(() => {
     if (isAdminMode) {
@@ -1858,6 +2274,27 @@ function App() {
     }
   }, [newCohortId, newActivityType, newTaskDescription, refreshSessionGroups, cohortIds]);
 
+  const handleLockCohort = useCallback(async (cohortId) => {
+    const confirmed = window.confirm(
+      `End class "${cohortId}"? This permanently blocks new logins and all future data writes for its participant sessions.`,
+    );
+    if (!confirmed) return;
+    try {
+      setAdminError('');
+      setAdminInfoMsg('');
+      setLockingCohortId(cohortId);
+      const result = await lockCohortSessions(cohortId);
+      await Promise.all([refreshSessionGroups(), refreshAdminOverview()]);
+      setAdminInfoMsg(
+        `Class ${cohortId} is locked. ${Number(result?.locked_sessions) || 0} active participant session(s) were ended.`,
+      );
+    } catch (error) {
+      setAdminError(`Could not lock class ${cohortId}: ${error?.message || String(error)}`);
+    } finally {
+      setLockingCohortId(null);
+    }
+  }, [refreshSessionGroups, refreshAdminOverview]);
+
   const handleEnterWithAccessCode = useCallback(async () => {
     const uid = (userId || '').trim();
     const enteredAccessCode = (cohortAccessCodeInput || '').trim();
@@ -1873,35 +2310,66 @@ function App() {
       setAuthError('Access code is required.');
       return;
     }
-    if (ADMIN_USER_ID && ADMIN_PASSWORD && uid === ADMIN_USER_ID && enteredAccessCode === ADMIN_PASSWORD) {
-      setAuthError('');
-      setAuthReady(false);
-      setIsAdminMode(true);
-      setActiveCohort(null);
-      setSessionId(null);
-      sessionRef.current = null;
-      await Promise.all([refreshAdminOverview(), refreshSessionGroups()]);
+    if (ADMIN_API_URL) {
+      try {
+        const adminLogin = await adminRequest('login', {
+          admin_id: uid,
+          password: enteredAccessCode,
+        }, '');
+        if (adminLogin?.token) {
+          adminSessionToken = adminLogin.token;
+          participantSessionToken = '';
+          setAuthError('');
+          setAuthReady(false);
+          setIsAdminMode(true);
+          setActiveCohort(null);
+          setSessionId(null);
+          sessionRef.current = null;
+          await Promise.all([refreshAdminOverview(), refreshSessionGroups()]);
+          return;
+        }
+      } catch (error) {
+        if (!/invalid administrator credentials/i.test(String(error))) {
+          console.warn('[Admin] Login check unavailable:', error);
+        }
+      }
+    }
+    let loginResult = null;
+    try {
+      loginResult = await adminRequest('participant_login', {
+        participant_id: uid,
+        access_code: enteredAccessCode,
+      }, '');
+    } catch (error) {
+      setAuthError('Could not login: ' + String(error));
       return;
     }
-    const group = cohortIds.find(g => (g.access_code || '').trim() === enteredAccessCode);
-    if (!group) {
+    if (!loginResult?.cohort?.cohort_id || !loginResult?.session?.session_id || !loginResult?.token) {
       setAuthError('Invalid access code. Access denied.');
       return;
     }
-    try {
-      const newSessionId = await createSession(uid, group.id, uid, group.activity_type || group.type || '');
-      setSessionId(newSessionId);
-      sessionRef.current = newSessionId;
-      await logEvent(newSessionId, group.id, 'session_login_success', {}, uid);
-    } catch (e) {
-      setAuthError('Login succeeded but session row creation failed: ' + String(e));
-      return;
-    }
+    const group = normalizeCohortRow(loginResult.cohort);
+    const resumedHistory = restorePredictionHistory(loginResult.predictions);
+    const activeSessionId = loginResult.session.session_id;
+    sessionLockedRef.current = false;
+    participantSessionToken = loginResult.token;
+    adminSessionToken = '';
+    setSessionId(activeSessionId);
+    sessionRef.current = activeSessionId;
+    setHistory(resumedHistory);
+    setWindowCount(resumedHistory.length);
+    setResumePending(Boolean(loginResult.resumed));
+    setResumeNotice(loginResult.resumed
+      ? `Relogin detected. Resuming your previous session with ${resumedHistory.length} saved prediction${resumedHistory.length === 1 ? '' : 's'}. Previous charts are locked.`
+      : '');
+    await logEvent(activeSessionId, group.id, loginResult.resumed ? 'session_relogin_success' : 'session_login_success', {
+      restored_prediction_count: resumedHistory.length,
+    }, uid);
     setActiveCohort(group);
     setIsAdminMode(false);
     setAuthError('');
     setAuthReady(true);
-  }, [userId, cohortAccessCodeInput, cohortIds, refreshAdminOverview, refreshSessionGroups]);
+  }, [userId, cohortAccessCodeInput, refreshAdminOverview, refreshSessionGroups]);
 
   const restoreMainProcessingSurface = useCallback(() => {
     processingWindowRef.current = window;
@@ -2038,6 +2506,42 @@ function App() {
     }
   }, [buildMonitorWindow]);
 
+  const queueRawBlendshapeBatch = useCallback((force = false) => {
+    const buffered = rawBlendshapeBatchRef.current;
+    if (!buffered.length || (!force && buffered.length < RAW_BLENDSHAPE_BATCH_FRAMES)) return;
+    const frameCount = force ? buffered.length : RAW_BLENDSHAPE_BATCH_FRAMES;
+    const batch = buffered.splice(0, frameCount);
+    const startedAt = rawBatchStartedAtRef.current || Date.now();
+    const endedAt = Date.now();
+    const batchId = crypto.randomUUID();
+    const uploadToken = participantSessionToken;
+    rawBatchStartedAtRef.current = buffered.length ? endedAt : null;
+
+    rawUploadChainRef.current = rawUploadChainRef.current
+      .catch(() => {})
+      .then(async () => {
+        let lastError = null;
+        for (let attempt = 1; attempt <= 3; attempt++) {
+          try {
+            await saveRawBlendshapeBatch(batch, startedAt, endedAt, batchId, uploadToken);
+            return;
+          } catch (error) {
+            lastError = error;
+            if (isSessionLockedError(error)) return;
+            if (attempt < 3) {
+              await new Promise(resolve => window.setTimeout(resolve, 500 * (2 ** (attempt - 1))));
+            }
+          }
+        }
+        throw lastError || new Error('Raw blendshape batch upload failed.');
+      })
+      .catch(error => {
+        if (isSessionLockedError(error)) return;
+        console.error('[Supabase] raw blendshape batch:', error);
+        setLastError('[Supabase] raw blendshape batch: ' + String(error));
+      });
+  }, []);
+
   const processFrame = useCallback(async () => {
     const frameGeneration = processingGenerationRef.current;
     const emotionMode = runningRef.current && !pausedRef.current;
@@ -2126,6 +2630,11 @@ function App() {
     setProcessingStatus('Running emotion prediction');
     setLastError(previous => previous?.startsWith('MediaPipe frame processing failed:') ? null : previous);
     setFrameCount(c => c + 1);
+    if (!rawBlendshapeBatchRef.current.length) rawBatchStartedAtRef.current = Date.now();
+    rawBlendshapeBatchRef.current.push(
+      BLENDSHAPE_NAMES.map(name => Number(features[name] ?? 0)),
+    );
+    queueRawBlendshapeBatch(false);
     frameBuffer.current.push(features);
     const len = frameBuffer.current.length;
     setBufferLen(len);
@@ -2135,17 +2644,32 @@ function App() {
       frameBuffer.current = []; setBufferLen(0);
       const agg = aggregateWindow(snapshot);
       if (!agg) { rafRef.current = scheduleFrameRef.current(processFrame); return; }
+      const requestId = createRequestId();
       let prediction = null;
       try { prediction = await classifyWindow(agg); }
       catch(e) {
         if (frameGeneration === processingGenerationRef.current) {
-          setLastError('[HF Space] ' + String(e));
+          console.warn('[HF Space] prediction request failed:', e);
         }
       }
       // A pause, resume, or stop happened while the API request was in flight.
       // The newly selected processing mode owns the frame loop now.
       if (frameGeneration !== processingGenerationRef.current) return;
       // Ignore a response that arrives after the learner has entered reflection.
+      if (!prediction && runningRef.current && !pausedRef.current) {
+        const currentCohort = activeCohortRef.current;
+        void queueDeliveryEvent({
+          requestId,
+          sessionId: sessionRef.current,
+          userId: userIdRef.current,
+          cohortId: currentCohort?.id || null,
+          pauseNumber: activeSegmentRef.current,
+          source: 'hugging_face',
+          status: 'missed',
+          attempts: 2,
+          error: 'No valid prediction was returned after the retry policy',
+        });
+      }
       if (prediction && runningRef.current && !pausedRef.current) {
         const currentCohort = activeCohortRef.current;
         const currentUserId = userIdRef.current;
@@ -2157,12 +2681,25 @@ function App() {
           activeElapsedBeforePauseRef.current +
           Math.max(0, now - (activeRunStartedAtRef.current ?? now))
         );
-        const row = { predicted_at: ts, active_elapsed_ms: activeElapsedMs };
+        const row = {
+          predicted_at: ts,
+          active_elapsed_ms: activeElapsedMs,
+          certainty: {},
+          uncertaintyQuartile: {},
+          uncertain: {},
+        };
         row.segment_id = activeSegmentRef.current;
         row.pause_and_reflect_number = activeSegmentRef.current;
         row.segment_start_ts = segmentStartedAtWallClockRef.current;
-        for (const lbl of LABEL_COLS) if (prediction[lbl] !== undefined) row[lbl] = prediction[lbl].label;
-        setHistory(h => [...h.slice(-179), row]);
+        for (const lbl of LABEL_COLS) {
+          if (prediction[lbl] === undefined) continue;
+          row[lbl] = prediction[lbl].label;
+          row.certainty[lbl] = prediction[lbl].certainty;
+          row.uncertaintyQuartile[lbl] = prediction[lbl].uncertaintyQuartile;
+          row.uncertain[lbl] = prediction[lbl].uncertain;
+        }
+        setHistory(h => [...h.slice(-4999), row]);
+
         insertPrediction(
           sessionRef.current,
           currentUserId,
@@ -2171,19 +2708,36 @@ function App() {
           activeSegmentRef.current,
           currentCohort?.id || null,
           currentCohort?.activity_type || currentCohort?.type || null,
+          {
+            active_elapsed_ms: activeElapsedMs,
+            segment_id: activeSegmentRef.current,
+            segment_start_ts: segmentStartedAtWallClockRef.current,
+          },
+          requestId,
         )
-          .catch(e => setLastError('[supabase] insertPrediction: ' + String(e)));
+          .catch(e => console.warn('[Supabase] Could not queue prediction delivery:', e));
       }
     }
     rafRef.current = scheduleFrameRef.current(processFrame);
-  }, []);
+  }, [queueRawBlendshapeBatch]);
 
   const handleStart = useCallback(async () => {
     if (!modelReady) { setLastError('MediaPipe model still loading.'); return; }
     const monitorOpened = await openMonitorWindow();
     if (!monitorOpened) return;
-    setLastError(null); setProcessingStatus('Starting'); setHistory([]); setCurrentPreds(null);
-    setFrameCount(0); setWindowCount(0); setBufferLen(0);
+    const recoveredHistory = resumePending ? history : [];
+    const recoveredElapsedMs = recoveredHistory.reduce(
+      (maxValue, row) => Math.max(maxValue, Number(row.active_elapsed_ms) || 0),
+      0,
+    );
+    const recoveredSegment = recoveredHistory.reduce(
+      (maxValue, row) => Math.max(maxValue, Number(row.segment_id) || 1),
+      0,
+    );
+    setLastError(null); setProcessingStatus('Starting');
+    if (!resumePending) setHistory([]);
+    setCurrentPreds(null);
+    setFrameCount(0); setWindowCount(recoveredHistory.length); setBufferLen(0);
     currentGazeAOIRef.current = null;
     gazeStatsRef.current = {
       insideRatio: null,
@@ -2193,15 +2747,21 @@ function App() {
       totalFrames: 0,
       status: 'WAITING',
     };
-    setOverrides({});
-    setManualEditCount(0);
+    if (!resumePending) {
+      setOverrides({});
+      setManualEditCount(0);
+    }
     pauseAOIRef.current = emptyPauseAOITracker();
     setCurrentPauseAOIPercent(null);
     frameBuffer.current = []; gazeBuffer.current = []; throttleRef.current = 0;
+    rawBlendshapeBatchRef.current = [];
+    rawBatchStartedAtRef.current = null;
     processingGenerationRef.current += 1;
-    activeElapsedBeforePauseRef.current = 0;
+    activeElapsedBeforePauseRef.current = recoveredElapsedMs;
     activeRunStartedAtRef.current = performance.now();
-    activeSegmentRef.current = 1;
+    // A reconnect boundary locks all restored segments. New predictions are
+    // appended under the next segment in the same database session.
+    activeSegmentRef.current = resumePending ? Math.max(1, recoveredSegment + 1) : 1;
     segmentStartedAtWallClockRef.current = Date.now();
     let stream;
     try { stream = await navigator.mediaDevices.getUserMedia({ video:true, audio:false }); }
@@ -2231,8 +2791,9 @@ function App() {
     }, userId);
     runningRef.current = true; pausedRef.current = false;
     setRunning(true); setPaused(false);
+    setResumePending(false);
     rafRef.current = scheduleFrameRef.current(processFrame);
-  }, [modelReady, contentUrl, processFrame, userId, activeCohort, openMonitorWindow, closeMonitorWindow]);
+  }, [modelReady, contentUrl, processFrame, userId, activeCohort, openMonitorWindow, closeMonitorWindow, resumePending, history]);
 
   const handleOpenSmallWindow = useCallback(() => {
     openMonitorWindow();
@@ -2276,8 +2837,11 @@ function App() {
       total_gaze_frames: tracker.totalFrames,
       ended_by: endedBy,
     };
-    savePauseReflectionAOIWithRetry(metric).catch(error => {
-      setLastError('[Supabase] save Pause and Reflect AOI: ' + String(error));
+    // Persist through the same durable browser outbox as predictions. A
+    // five-second network timeout is retried in the background and never
+    // interrupts or alarms the participant's reflection flow.
+    queuePauseReflectionAOI(metric).catch(error => {
+      console.warn('[Reliability] Could not queue Pause and Reflect AOI:', error);
     });
     return metric;
   }, []);
@@ -2315,6 +2879,7 @@ function App() {
     );
     activeRunStartedAtRef.current = null;
     // Discard a partial emotion window so it cannot span across reflection time.
+    queueRawBlendshapeBatch(true);
     frameBuffer.current = [];
     gazeBuffer.current = [];
     setBufferLen(0);
@@ -2335,9 +2900,10 @@ function App() {
     if (rafRef.current) cancelFrameRef.current(rafRef.current);
     rafRef.current = scheduleFrameRef.current(processFrame);
     logEvent(sessionRef.current, activeCohort?.id || null, 'session_paused', {}, userId).catch(() => {});
-  }, [running, paused, processFrame, activeCohort, beginPauseAOI, finalizePauseAOI]);
+  }, [running, paused, processFrame, activeCohort, beginPauseAOI, finalizePauseAOI, queueRawBlendshapeBatch]);
 
   const handleStop = useCallback(() => {
+    queueRawBlendshapeBatch(true);
     if (pausedRef.current) finalizePauseAOI('stopped');
     if (sessionRef.current) {
       logEvent(sessionRef.current, activeCohort?.id || null, 'session_stopped', {}, userId).catch(() => {});
@@ -2369,7 +2935,47 @@ function App() {
     pauseAOIRef.current = emptyPauseAOITracker();
     setCurrentPauseAOIPercent(null);
     closeMonitorWindow();
-  }, [activeCohort, closeMonitorWindow, finalizePauseAOI]);
+  }, [activeCohort, closeMonitorWindow, finalizePauseAOI, queueRawBlendshapeBatch]);
+
+  const handleSessionLocked = useCallback(() => {
+    if (sessionLockedRef.current) return;
+    sessionLockedRef.current = true;
+
+    // Do not flush, log, or finalize AOI here: the instructor has explicitly
+    // ended collection. The database also rejects every late/in-flight write.
+    runningRef.current = false;
+    pausedRef.current = false;
+    processingGenerationRef.current += 1;
+    if (rafRef.current) cancelFrameRef.current(rafRef.current);
+    rafRef.current = null;
+    streamRef.current?.getTracks().forEach(track => track.stop());
+    streamRef.current = null;
+    if (videoRef.current) videoRef.current.srcObject = null;
+    if (mainVideoRef.current) mainVideoRef.current.srcObject = null;
+    frameBuffer.current = [];
+    rawBlendshapeBatchRef.current = [];
+    rawBatchStartedAtRef.current = null;
+    gazeBuffer.current = [];
+    currentGazeAOIRef.current = null;
+    pauseAOIRef.current = emptyPauseAOITracker();
+    participantSessionToken = '';
+    sessionRef.current = null;
+
+    setRunning(false);
+    setPaused(false);
+    setCameraReady(false);
+    setNoFace(false);
+    setBufferLen(0);
+    setProcessingStatus('Stopped');
+    setCurrentPauseAOIPercent(null);
+    setSessionId(null);
+    setActiveCohort(null);
+    setResumePending(false);
+    setResumeNotice('');
+    setAuthReady(false);
+    setAuthError('This class has ended. Data collection is locked.');
+    closeMonitorWindow();
+  }, [closeMonitorWindow]);
 
   pauseActionRef.current = handlePauseToggle;
   stopActionRef.current = handleStop;
@@ -2397,14 +3003,46 @@ function App() {
     handleStop();
     setAuthReady(false);
     setIsAdminMode(false);
+    adminSessionToken = '';
+    participantSessionToken = '';
     setSelectedAdminCohortId(null);
     setUserId('');
     setCohortAccessCodeInput('');
     setAuthError('');
+    setResumeNotice('');
+    setResumePending(false);
     setSessionId(null);
     sessionRef.current = null;
     setActiveCohort(null);
   }, [handleStop]);
+
+  useEffect(() => {
+    if (!authReady || isAdminMode || !participantSessionToken) return undefined;
+    const token = participantSessionToken;
+    let cancelled = false;
+    let timerId = null;
+
+    const checkStatus = async () => {
+      try {
+        const status = await participantRequest('session_status', {}, token);
+        if (!cancelled && status?.active === false) handleSessionLocked();
+      } catch (error) {
+        if (!cancelled && isSessionLockedError(error)) handleSessionLocked();
+      } finally {
+        if (!cancelled && !sessionLockedRef.current) {
+          // Jitter keeps 50 classroom browsers from polling Supabase together.
+          const jitterMs = Math.floor(Math.random() * 2_000);
+          timerId = window.setTimeout(checkStatus, SESSION_STATUS_POLL_MS + jitterMs);
+        }
+      }
+    };
+
+    timerId = window.setTimeout(checkStatus, Math.floor(Math.random() * 1_000));
+    return () => {
+      cancelled = true;
+      if (timerId !== null) window.clearTimeout(timerId);
+    };
+  }, [authReady, isAdminMode, handleSessionLocked]);
 
   const handleRefreshAdminData = useCallback(async () => {
     await Promise.all([refreshAdminOverview(), refreshSessionGroups()]);
@@ -2413,11 +3051,19 @@ function App() {
   useEffect(() => () => handleStop(), []);
 
   const injectDummy = useCallback(() => {
-    const dummy = {};
+    const rawDummy = {};
     for (const lbl of LABEL_COLS) {
-      const label = Math.floor(Math.random() * 4);
-      dummy[lbl] = { label, probabilities: Array.from({length:4}, () => +Math.random().toFixed(4)) };
+      const high = Math.random();
+      const threshold = 0.5;
+      const label = Number(high >= threshold);
+      rawDummy[lbl] = {
+        label,
+        level: LEVEL_LABELS[label],
+        probabilities: { 0:+(1 - high).toFixed(4), 1:+high.toFixed(4) },
+        threshold,
+      };
     }
+    const dummy = addEntropyUncertainty(rawDummy, LABEL_COLS);
     setHistory(h => {
       const lastActiveElapsedMs = h.length
         ? (h[h.length - 1].active_elapsed_ms ?? h.length * WINDOW_SECONDS * 1000)
@@ -2428,8 +3074,16 @@ function App() {
         segment_id: activeSegmentRef.current,
         pause_and_reflect_number: activeSegmentRef.current,
         segment_start_ts: segmentStartedAtWallClockRef.current,
+        certainty: {},
+        uncertaintyQuartile: {},
+        uncertain: {},
       };
-      for (const lbl of LABEL_COLS) row[lbl] = dummy[lbl].label;
+      for (const lbl of LABEL_COLS) {
+        row[lbl] = dummy[lbl].label;
+        row.certainty[lbl] = dummy[lbl].certainty;
+        row.uncertaintyQuartile[lbl] = dummy[lbl].uncertaintyQuartile;
+        row.uncertain[lbl] = dummy[lbl].uncertain;
+      }
       return [...h, row];
     });
     setCurrentPreds(dummy);
@@ -2450,7 +3104,7 @@ function App() {
         for (const row of rows) {
           const key = `${row.label_col}:${row.bucket_label}`;
           if (next[key]) continue;
-          if (Array.isArray(row.level_percentages) && row.level_percentages.length === 4) {
+          if (Array.isArray(row.level_percentages) && row.level_percentages.length === LEVEL_COUNT) {
             next[key] = row.level_percentages.map(v => Number(v) || 0);
           }
         }
@@ -2522,6 +3176,7 @@ function App() {
         aoi_total_ms_sum: 0,
         created_at: g.created_at,
         access_code: g.access_code,
+        active: g.active !== false,
       };
     }
     for (const row of adminSessions) {
@@ -2677,6 +3332,8 @@ function App() {
                   e('th', { style:{ minWidth:'110px', width:'110px', maxWidth:'110px' } }, 'Total Edits Made'),
                   e('th', null, 'Average % AOI'),
                   e('th', null, 'Total Participants'),
+                  e('th', null, 'Status'),
+                  e('th', null, 'Class Control'),
                 )
               ),
               e('tbody', null,
@@ -2697,8 +3354,19 @@ function App() {
                     e('td', { style:{ minWidth:'110px', width:'110px', maxWidth:'110px' } }, String(g.edits || 0)),
                     e('td', null, g.aoi_total_ms_sum ? `${(g.aoi_inside_ms_sum / g.aoi_total_ms_sum * 100).toFixed(1)}%` : '-'),
                     e('td', null, String(g.sessions || 0)),
+                    e('td', null, g.active ? 'Active' : 'Locked'),
+                    e('td', null,
+                      e('button', {
+                        type:'button',
+                        className:'btn-danger',
+                        style:{padding:'0.45rem 0.7rem', whiteSpace:'nowrap'},
+                        onClick:() => handleLockCohort(g.id),
+                        disabled:!g.active || lockingCohortId === g.id,
+                        title:g.active ? 'Permanently end data collection for this class' : 'This class is already locked',
+                      }, !g.active ? 'Locked' : lockingCohortId === g.id ? 'Locking...' : 'End Class')
+                    ),
                   ))
-                  : e('tr', null, e('td', { colSpan:8, style:{color:'var(--muted)'} }, 'No cohorts created yet.'))
+                  : e('tr', null, e('td', { colSpan:10, style:{color:'var(--muted)'} }, 'No cohorts created yet.'))
               )
             )
           )
@@ -2857,6 +3525,7 @@ function App() {
 
     configWarn && e('div', { className:'banner warn' }, 'Warning: ' + configWarn),
     lastError  && e('div', { className:'banner error' }, 'Warning: ' + lastError),
+    resumeNotice && e('div', { className:'banner info' }, resumeNotice),
     monitorNotice && e('div', { className:'banner warn' }, monitorNotice),
 
     e('div', { className:'control-bar' },

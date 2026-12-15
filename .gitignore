@@ -1,5 +1,7 @@
 .venv-ml/
 .venv-behavior/
+.venv-api/
+.sites-runtime/
 ml/artifacts/
 ml/.artifact-work/
 __pycache__/
@@ -12,6 +14,7 @@ AllLabels.csv
 
 # Local runtime credentials and endpoints
 src/config.local.js
+dist/src/config.local.js
 .env
 .env.*
 !.env.example

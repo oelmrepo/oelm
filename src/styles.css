@@ -112,6 +112,7 @@
   .banner { padding:0.5rem 1rem; border-radius:7px; font-size:0.8rem; margin-bottom:0.75rem; }
   .banner.error { background:rgba(239,68,68,.1); border:1px solid rgba(239,68,68,.3); color:var(--red); }
   .banner.warn  { background:rgba(245,158,11,.08); border:1px solid rgba(245,158,11,.25); color:var(--amber); }
+  .banner.info  { background:rgba(56,189,248,.08); border:1px solid rgba(56,189,248,.28); color:#7dd3fc; }
 
   details { margin-top:0.75rem; }
   summary { font-family:var(--mono); font-size:0.7rem; color:var(--muted); cursor:pointer; user-select:none; list-style:none; display:flex; align-items:center; gap:0.4rem; padding:0.4rem 0; }
@@ -514,7 +515,48 @@
     padding: 0 0.75rem 0.3rem;
     letter-spacing: 0.03em;
   }
-
+  .chart-uncertainty-legend {
+    width:min(440px,calc(100% - 1rem));
+    margin:-0.15rem auto 0.5rem;
+    color:var(--subtext);
+    font-size:0.62rem;
+  }
+  .chart-uncertainty-legend-labels {
+    display:grid;
+    grid-template-columns:repeat(4,1fr);
+    margin-left:34px;
+    margin-bottom:0.25rem;
+    line-height:1.15;
+  }
+  .chart-uncertainty-legend-labels span { text-align:center; }
+  .chart-uncertainty-legend-labels span:first-child { text-align:left; }
+  .chart-uncertainty-legend-labels span:last-child { text-align:right; }
+  .chart-uncertainty-legend-row {
+    display:grid;
+    grid-template-columns:28px minmax(150px,1fr);
+    align-items:center;
+    gap:0.35rem;
+    margin-top:0.18rem;
+  }
+  .uncertainty-gradient {
+    height:10px;
+    border-radius:999px;
+    border:1px solid rgba(255,255,255,.14);
+  }
+  .uncertainty-gradient-low {
+    background:linear-gradient(90deg,
+      #0C4A6E 0 25%,
+      #1B709C 25% 50%,
+      #2997CA 50% 75%,
+      #38BDF8 75% 100%);
+  }
+  .uncertainty-gradient-high {
+    background:linear-gradient(90deg,
+      #7C2D12 0 25%,
+      #A64413 25% 50%,
+      #CF5C15 50% 75%,
+      #F97316 75% 100%);
+  }
   ::-webkit-scrollbar { width:4px; }
   ::-webkit-scrollbar-track { background:transparent; }
   ::-webkit-scrollbar-thumb { background:var(--border); border-radius:2px; }
