@@ -42,7 +42,7 @@ class FeatureExplanationTests(unittest.TestCase):
         lowered = sql.lower()
         self.assertIn("pgmq.create('shap_explanations')", lowered)
         self.assertIn("after insert on public.emotion_predictions", lowered)
-        self.assertIn("when (new.feedback_mode in ('feature_importance', 'both'))", lowered)
+        self.assertIn("when (new.feedback_mode = 'feature_importance' or new.feedback_mode is null)", lowered)
         self.assertIn("revoke all on table public.prediction_explanations from anon, authenticated", lowered)
         self.assertIn("grant select on table public.prediction_explanations to service_role", lowered)
 

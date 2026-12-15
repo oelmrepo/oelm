@@ -33,8 +33,9 @@ Historical rows without a recorded assignment keep a null value.
 
 Apply `docs/supabase-feature-explanations.sql` again if the worker is already
 deployed. Its private trigger enqueues one job for each prediction in a
-Feature Importance or Uncertainty + Feature Importance session. Each job
-produces four per-emotion rows using the existing worker and queue.
+Feature Importance session. Older sessions with an unrecorded feedback mode
+retain their queue behavior. Each job produces four per-emotion rows using
+the existing worker and queue.
 
 Apply `docs/supabase-participant-dashboard.sql` to update the transaction for
 saving manual edits. Deploy `oelm-admin` after these SQL files, then publish
@@ -93,7 +94,7 @@ design; never return a secret or service-role key from `public_config`.
    briefly test an offline/online transition and confirm the queued row is
    eventually marked `recovered`.
 9. Start the separate `Dockerfile.worker` service with `SUPABASE_DB_URL`. In a
-   Feature Importance or Uncertainty + Feature Importance cohort, confirm four
+   Feature Importance cohort, confirm four
    `prediction_explanations` rows become `ready` for a prediction. Standard and
    Uncertainty cohorts should save predictions without new explanation rows.
 10. Resume a participant session and confirm its Prediction Feedback, any

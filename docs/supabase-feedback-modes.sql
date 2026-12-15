@@ -14,7 +14,7 @@ begin
   ] loop
     execute format(
       $sql$alter table public.%I add column if not exists feedback_mode text
-        check (feedback_mode in ('standard', 'uncertainty', 'feature_importance', 'both'))$sql$,
+        check (feedback_mode in ('standard', 'uncertainty', 'feature_importance'))$sql$,
       target_table
     );
   end loop;

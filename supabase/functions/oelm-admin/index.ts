@@ -4,7 +4,7 @@ const encoder = new TextEncoder();
 const ACTIVE_MODEL_VERSION = "xgb260-static-seed1729-v1";
 const EMOTIONS = ["Boredom", "Engagement", "Confusion", "Frustration"];
 const ACTIVITY_TYPES = new Set(["without_edit", "with_edit", "with_edit_justification"]);
-const FEEDBACK_MODES = new Set(["standard", "uncertainty", "feature_importance", "both"]);
+const FEEDBACK_MODES = new Set(["standard", "uncertainty", "feature_importance"]);
 const SESSION_COLUMNS = "id,session_id,label,created_at,cohort_id,activity_type,feedback_mode,participant_id,status,locked_at,locked_by";
 const PARTICIPANT_ACTIONS = new Set([
   "session_status", "save_blendshape_batch", "save_prediction", "feature_explanations",
@@ -36,6 +36,10 @@ function isUnitNumber(value: unknown): value is number {
 
 function isNonnegativeInteger(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+function storedFeedbackMode(value: string | null) {
+  return value === null || FEEDBACK_MODES.has(value) ? value : "standard";
 }
 
 function isPercentagePair(value: unknown): value is number[] {
@@ -232,7 +236,7 @@ Deno.serve(async request => {
         participant_id: participantId,
         cohort_id: cohortId,
         activity_type: cohort.activity_type || "without_edit",
-        feedback_mode: cohort.feedback_mode ?? "standard",
+        feedback_mode: storedFeedbackMode(cohort.feedback_mode),
         created_at: new Date().toISOString(),
         status: "active",
       }).select(SESSION_COLUMNS).single();
@@ -319,8 +323,9 @@ Deno.serve(async request => {
     }
 
     const sessionActive = currentSession.status === "active";
-    const feedbackMode = currentSession.feedback_mode ?? "standard";
-    const featureImportanceEnabled = feedbackMode === "feature_importance" || feedbackMode === "both";
+    const feedbackMode = storedFeedbackMode(currentSession.feedback_mode);
+    // Older cohorts already used this endpoint before feedback was assigned per cohort.
+    const featureImportanceEnabled = feedbackMode === "feature_importance" || feedbackMode === null;
     if (input?.action === "session_status") {
       return json({
         active: sessionActive,
@@ -623,14 +628,15 @@ Deno.serve(async request => {
     return json({ cohorts: data || [] }, 200, origin);
   }
 
-  if (input?.action === "create_cohort") {
+  if (input?.action === "create_cohort" || input?.action === "create_cohort_with_feedback") {
     const cohort = input?.cohort || {};
     if (!String(cohort.id || "").trim() || !String(cohort.access_code || "").trim()) {
       return json({ error: "Cohort ID and access code are required." }, 400, origin);
     }
     const activityType = cohort.activity_type ?? "without_edit";
-    const feedbackMode = cohort.feedback_mode ?? "standard";
-    if (!ACTIVITY_TYPES.has(activityType) || !FEEDBACK_MODES.has(feedbackMode)) {
+    const feedbackMode = cohort.feedback_mode ?? null;
+    const legacyRequest = input.action === "create_cohort" && feedbackMode === null;
+    if (!ACTIVITY_TYPES.has(activityType) || (!legacyRequest && !FEEDBACK_MODES.has(feedbackMode))) {
       return json({ error: "Activity type or prediction feedback is invalid." }, 400, origin);
     }
     const { data, error } = await db.from("login_credentials").insert({
@@ -641,9 +647,9 @@ Deno.serve(async request => {
       feedback_mode: feedbackMode,
       task_description: String(cohort.description || "").trim(),
       active: true,
-    }).select();
+    }).select("cohort_id,access_code,created_at,activity_type,feedback_mode,task_description,active").single();
     if (error) return json({ error: error.message }, 500, origin);
-    return json({ cohort: data?.[0] || null }, 200, origin);
+    return json({ cohort: data }, 200, origin);
   }
 
   if (input?.action === "overview") {

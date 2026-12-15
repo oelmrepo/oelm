@@ -1,6 +1,7 @@
 -- OELM asynchronous per-emotion feature explanations
 -- Apply after supabase-feedback-modes.sql and before starting shap_worker.py.
--- Enabled predictions enqueue one job in the same transaction as insert.
+-- Explicitly enabled and legacy unassigned predictions enqueue one job in the
+-- same transaction as insert, including writes from the previous Edge Function.
 
 begin;
 
@@ -123,7 +124,7 @@ drop trigger if exists enqueue_prediction_explanation
 
 create trigger enqueue_prediction_explanation
 after insert on public.emotion_predictions
-for each row when (new.feedback_mode in ('feature_importance', 'both'))
+for each row when (new.feedback_mode = 'feature_importance' or new.feedback_mode is null)
 execute function oelm_private.enqueue_prediction_explanation();
 
 commit;

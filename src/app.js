@@ -7,7 +7,7 @@ import { BlendshapeFace, readableBlendshapeName } from './blendshapeAnimation.js
 import { BlendshapeName } from './blendshapeName.js?v=feature-toggle-1';
 import { aggregateStaticWindow } from './data/featureAggregation.js?v=xgb260-static-seed1729-v1';
 import { aggregateFeatureExplanations, explanationDisplayState } from './featureImportance.js?v=tree-shap-1';
-import { FEEDBACK_MODE_LABELS, feedbackModeLabel, normalizeFeedbackMode, showsFeatureImportance, showsUncertainty } from './feedbackModes.mjs?v=feedback-modes-1';
+import { createCohortWithFeedback, FEEDBACK_MODE_LABELS, feedbackModeLabel, showsFeatureImportance, showsUncertainty } from './feedbackModes.mjs?v=feedback-modes-2';
 
 const API_REQUEST_TIMEOUT_MS = 5_000;
 const API_RETRY_DELAY_MS = 250;
@@ -875,7 +875,7 @@ function normalizeCohortRow(row) {
     access_code: row.access_code,
     created_at: row.created_at,
     activity_type: row.activity_type,
-    feedback_mode: normalizeFeedbackMode(row.feedback_mode),
+    feedback_mode: row.feedback_mode ?? null,
     type: row.activity_type,
     description: row.task_description || '',
     active: row.active !== false,
@@ -1007,10 +1007,6 @@ async function fetchCohorts() {
   const response = await adminRequest('list_cohorts');
   const rows = response?.cohorts || [];
   return rows.map(normalizeCohortRow);
-}
-
-async function createCohortCredential(group) {
-  return adminRequest('create_cohort', { cohort: group });
 }
 
 async function lockCohortSessions(cohortId) {
@@ -2343,7 +2339,7 @@ function App() {
     };
     try {
       setAdminError('');
-      await createCohortCredential(group);
+      await createCohortWithFeedback(group, adminRequest);
       await refreshSessionGroups();
       setNewCohortId('');
       setNewTaskDescription('');

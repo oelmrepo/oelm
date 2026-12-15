@@ -37,7 +37,11 @@ begin
   ) values (
     edit.session_id, target.participant_id, target.cohort_id, edit.pause_and_reflect_number, edit.bucket_label,
     edit.label_col, edit.level_percentages, edit.original_predictions, edit.is_major_change,
-    edit.is_minor_change, edit.words_edited, edit.justification, now(), true, coalesce(target.feedback_mode, 'standard')
+    edit.is_minor_change, edit.words_edited, edit.justification, now(), true,
+    case
+      when target.feedback_mode is null or target.feedback_mode in ('standard', 'uncertainty', 'feature_importance') then target.feedback_mode
+      else 'standard'
+    end
   );
 end;
 $$;

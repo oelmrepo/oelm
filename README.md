@@ -93,10 +93,10 @@ overrides, saved probabilities, and simulated predictions all use only Low/High.
 The instructor sets **Activity Type** and **Prediction Feedback** when creating
 a cohort. Activity Type controls whether students can edit an interval and
 whether an edit requires a written justification. Prediction Feedback can be
-**Standard**, **Uncertainty**, **Feature Importance**, or **Uncertainty +
-Feature Importance**. A participant keeps the assigned feedback mode when
-resuming a session. The instructor can see it in both dashboard tables and in
-the participant CSV export.
+**Standard**, **Uncertainty**, or **Feature Importance**. A participant keeps
+the assigned feedback mode when resuming a session. The instructor can see it
+in both dashboard tables and in the participant CSV export. Cohorts and
+sessions with no saved feedback mode show **Unrecorded**.
 
 ### Five-minute uncertainty display
 
