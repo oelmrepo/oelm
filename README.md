@@ -162,6 +162,14 @@ Use a server-side pooled Postgres connection string. Never put
 container deployment, build `Dockerfile.worker` as a second service; do not run
 it in the prediction API container.
 
+For Hugging Face Spaces, package the HTTPS worker with
+`./scripts/package-huggingface-shap.ps1`. Deploy the
+`supabase/functions/oelm-shap-queue` Edge Function with `SUPABASE_DB_URL`
+and `OELM_SHAP_WORKER_TOKEN` in Supabase Edge Function secrets. Upload the
+generated ZIP's contents to the root of a separate Docker Space. Set the
+same worker token as a Space secret and set `OELM_SHAP_QUEUE_URL` as a Space
+variable. The Space README lists its settings.
+
 The five-minute graph polls through the participant-authenticated Edge Function.
 It ranks each facial movement by mean absolute contribution across the prediction
 rows in that interval, while preserving signed contributions in storage.
