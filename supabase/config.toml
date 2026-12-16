@@ -1,2 +1,5 @@
 [functions.oelm-admin]
 verify_jwt = false
+
+[functions.oelm-shap-queue]
+verify_jwt = false
