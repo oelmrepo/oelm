@@ -8,6 +8,9 @@ ml/.artifact-work/
 __pycache__/
 *.py[cod]
 
+# Local checkout of the independently deployed Hugging Face service
+/Hugging_face/oelm_xgb_init/
+
 # Local datasets and generated feature exports
 DAiSEE/
 AllLabels.csv
